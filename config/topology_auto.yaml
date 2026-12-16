@@ -1,0 +1,8 @@
+domains:
+  shop.example.test:
+    cluster: aks-uat
+    gateway:
+      prom_selector: {cluster: aks-uat, ingress: public, host: shop.example.test}
+    backend:
+      prom_selector: {cluster: aks-uat, namespace: commerce, service: checkout}
+      log_selector: {cluster: aks-uat, namespace: commerce, app: checkout}

@@ -1,0 +1,7 @@
+# Override only the supplied fields. A label value of null removes an auto label.
+domains:
+  shop.example.test:
+    gateway:
+      prom_selector: {host: null, virtual_host: shop.example.test}
+    backend:
+      log_selector: {app: null, service_name: checkout}
