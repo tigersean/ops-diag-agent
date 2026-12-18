@@ -75,6 +75,9 @@ domains:
       loki_uid: pxAnGhKDk
     backend:
       metrics_scope: vm
+      cpu_metric: percentage_cpu_percent_average
+      cpu_selector: {job: azure-metrics-exporter-rshk, resource_name: "DPASSWEBubuntu03|DPASSWEBubuntu04"}
+      tcp_selector: {instance: "10.100.20.11:9100|10.100.20.12:9100"}
       prom_selector: {host: "hk-global-web03|hk-global-web04"}
       log_selector: {app: "visa-latam-website|visa-latam-service", host: "DPASSAPPubuntu15|dpassapp02|dpassapp04|dpassapp06|dpassapp07|dpassappubuntu16", level: ERROR}
       loki_uid: hrC30i8Vk
@@ -87,6 +90,9 @@ domains:
       loki_uid: pxAnGhKDk
     backend:
       metrics_scope: vm
+      cpu_metric: percentage_cpu_percent_average
+      cpu_selector: {job: azure-metrics-exporter-rshk, resource_name: "DPASSWEBubuntu03|DPASSWEBubuntu04"}
+      tcp_selector: {instance: "10.100.20.11:9100|10.100.20.12:9100"}
       prom_selector: {host: "hk-global-web03|hk-global-web04"}
       log_selector: {app: "visa-latam-website|visa-latam-service", host: "DPASSAPPubuntu15|dpassapp02|dpassapp04|dpassapp06|dpassapp07|dpassappubuntu16", level: ERROR}
       loki_uid: hrC30i8Vk
@@ -102,6 +108,9 @@ domains:
       loki_uid: pxAnGhKDk
     backend:
       metrics_scope: vm
+      cpu_metric: percentage_cpu_percent_average
+      cpu_selector: {job: azure-metrics-exporter-rshk, resource_name: "DPASSWEBubuntu03|DPASSWEBubuntu04"}
+      tcp_selector: {instance: "10.100.20.11:9100|10.100.20.12:9100"}
       prom_selector: {host: "hk-global-web03|hk-global-web04"}
       log_selector: {host: "hk-global-web03|hk-global-web04", level: ERROR}
       loki_uid: hrC30i8Vk
@@ -114,6 +123,9 @@ domains:
       loki_uid: pxAnGhKDk
     backend:
       metrics_scope: vm
+      cpu_metric: percentage_cpu_percent_average
+      cpu_selector: {job: azure-metrics-exporter-rshk, resource_name: "DPASSWEBubuntu03|DPASSWEBubuntu04"}
+      tcp_selector: {instance: "10.100.20.11:9100|10.100.20.12:9100"}
       prom_selector: {host: "hk-global-web03|hk-global-web04"}
       log_selector: {host: "hk-global-web03|hk-global-web04", level: ERROR}
       loki_uid: hrC30i8Vk
@@ -126,6 +138,9 @@ domains:
       loki_uid: pxAnGhKDk
     backend:
       metrics_scope: vm
+      cpu_metric: percentage_cpu_percent_average
+      cpu_selector: {job: azure-metrics-exporter-rshk, resource_name: "DPASSWEBubuntu03|DPASSWEBubuntu04"}
+      tcp_selector: {instance: "10.100.20.11:9100|10.100.20.12:9100"}
       prom_selector: {host: "hk-global-web03|hk-global-web04"}
       log_selector: {host: "hk-global-web03|hk-global-web04", level: ERROR}
       loki_uid: hrC30i8Vk
@@ -138,6 +153,9 @@ domains:
       loki_uid: pxAnGhKDk
     backend:
       metrics_scope: vm
+      cpu_metric: percentage_cpu_percent_average
+      cpu_selector: {job: azure-metrics-exporter-rshk, resource_name: "DPASSWEBubuntu03|DPASSWEBubuntu04"}
+      tcp_selector: {instance: "10.100.20.11:9100|10.100.20.12:9100"}
       prom_selector: {host: "hk-global-web03|hk-global-web04"}
       log_selector: {host: "hk-global-web03|hk-global-web04", level: ERROR}
       loki_uid: hrC30i8Vk
@@ -150,6 +168,9 @@ domains:
       loki_uid: pxAnGhKDk
     backend:
       metrics_scope: vm
+      cpu_metric: percentage_cpu_percent_average
+      cpu_selector: {job: azure-metrics-exporter-rshk, resource_name: "DPASSWEBubuntu03|DPASSWEBubuntu04"}
+      tcp_selector: {instance: "10.100.20.11:9100|10.100.20.12:9100"}
       prom_selector: {host: "hk-global-web03|hk-global-web04"}
       log_selector: {host: "hk-global-web03|hk-global-web04", level: ERROR}
       loki_uid: hrC30i8Vk
@@ -204,6 +225,9 @@ domains:
       loki_uid: pxAnGhKDk
     backend:
       metrics_scope: vm
+      cpu_metric: percentage_cpu_percent_average
+      cpu_selector: {job: azure-metrics-exporter-rshk, resource_name: "DPASSWEBubuntu03|DPASSWEBubuntu04"}
+      tcp_selector: {instance: "10.100.20.11:9100|10.100.20.12:9100"}
       prom_selector: {host: "hk-global-web03|hk-global-web04"}
       log_selector: {app: "global-supplier2-website", host: "dpassappubuntu18|dpassappubuntu22", level: ERROR}
       loki_uid: hrC30i8Vk
@@ -216,6 +240,9 @@ domains:
       loki_uid: pxAnGhKDk
     backend:
       metrics_scope: vm
+      cpu_metric: percentage_cpu_percent_average
+      cpu_selector: {job: azure-metrics-exporter-rshk, resource_name: "DPASSWEBubuntu03|DPASSWEBubuntu04"}
+      tcp_selector: {instance: "10.100.20.11:9100|10.100.20.12:9100"}
       prom_selector: {host: "hk-global-web03|hk-global-web04"}
       log_selector: {app: "global-cip-api-website", host: "dpassapp03|dpassapp04|dpassappubuntu22", level: ERROR}
       loki_uid: hrC30i8Vk
@@ -228,6 +255,9 @@ domains:
       loki_uid: pxAnGhKDk
     backend:
       metrics_scope: vm
+      cpu_metric: percentage_cpu_percent_average
+      cpu_selector: {job: azure-metrics-exporter-rshk, resource_name: "DPASSWEBubuntu03|DPASSWEBubuntu04"}
+      tcp_selector: {instance: "10.100.20.11:9100|10.100.20.12:9100"}
       prom_selector: {host: "hk-global-web03|hk-global-web04"}
       log_selector: {app: "oversea-api-integration", host: "DPASSAPPubuntu15|dpassapp02|dpassappubuntu13", level: ERROR}
       loki_uid: hrC30i8Vk
@@ -240,6 +270,9 @@ domains:
       loki_uid: pxAnGhKDk
     backend:
       metrics_scope: vm
+      cpu_metric: percentage_cpu_percent_average
+      cpu_selector: {job: azure-metrics-exporter-rshk, resource_name: "DPASSWEBubuntu03|DPASSWEBubuntu04"}
+      tcp_selector: {instance: "10.100.20.11:9100|10.100.20.12:9100"}
       prom_selector: {host: "hk-global-web03|hk-global-web04"}
       log_selector: {app: "global-supplier-website|global-supplier-timezone-api", host: "dpassapp03|dpassapp06", level: ERROR}
       loki_uid: hrC30i8Vk
