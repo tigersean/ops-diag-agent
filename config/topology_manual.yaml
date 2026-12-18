@@ -1,7 +1,21 @@
 # Override only the supplied fields. A label value of null removes an auto label.
 domains:
+  # ⚠️ 测试夹具（tests/test_attack_workflow.py 依赖，勿删）：验证 manual 覆盖/剔除自动标签
   shop.example.test:
     gateway:
       prom_selector: {host: null, virtual_host: shop.example.test}
     backend:
       log_selector: {app: null, service_name: checkout}
+
+  # ===== 真实域名手工钉桩（2026-12-18）=====
+  # pciet 是 nginx 直出的静态 HTML（glasintl.dragonpass.com.cn），只有 web-01/web-02 两台承接，
+  # 无 bizres 应用日志 → log_selector 钉在 app 标签上（命中恒为 0，safe-fail），host 收窄到两台。
+  glasintl.dragonpass.com.cn:
+    backend:
+      log_selector: {app: global-website-pciet, host: "hk-pci-web-01-ubuntu|hk-pci-web-02-ubuntu", level: ERROR}
+
+  # glasintl-api.dragonpass.com.cn 的 nginx upstream 全走 31060（global-website-lounge），
+  # 自动档用宽口径，这里钉成 lounge 单 app。
+  glasintl-api.dragonpass.com.cn:
+    backend:
+      log_selector: {app: global-website-lounge, host: "hk-pci-web-01-ubuntu|hk-pci-web-02-ubuntu|hk-pci-web-03-ubuntu|hk-pci-web-04-ubuntu|hk-pci-app-02-ubuntu|hk-pci-app-03-ubuntu|hk-pci-app-04-ubuntu|hk-pci-app-05-ubuntu", level: ERROR}

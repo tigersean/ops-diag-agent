@@ -38,6 +38,77 @@ def trace(tmp_path, report):
     return event
 
 
+def test_loki_gateway_query_shapes():
+    from app.tools.loki_gateway import LokiGateway
+
+    labels = {"environment": "hk-prd", "gateway_name": "EA-APPGW-PRD",
+              "category": "ApplicationGatewayAccessLog", "host": "global-payment.dragonpass.com"}
+    queries = LokiGateway.build_queries(labels)
+    assert 'category="ApplicationGatewayAccessLog"' in queries["qps_now"]
+    assert 'category="ApplicationGatewayFirewallLog"' in queries["waf_block_count"]
+    assert '| json sc="status_class" | sc="4xx"' in queries["http_4xx_count"]
+    assert 'properties.action' in queries["waf_block_count"]
+    assert '"Blocked"' in queries["waf_block_count"]
+    assert "http_4xx_ratio" not in queries
+    assert " or " not in queries["qps_now"] + queries["waf_block_count"]
+    assert "offset 5m" in queries["qps_multiplier"]
+    assert 'sum by (clientIP)' in queries["top_ip_share"]
+    assert 'host="global-payment.dragonpass.com"' in queries["qps_now"]
+
+
+ANOMALY_METRICS = {
+    "qps_now": {"status": "ok", "value": 27.0, "elapsed_ms": 1},
+    "qps_multiplier": {"status": "ok", "value": 1.26, "elapsed_ms": 1},
+    "top_ip_share": {"status": "ok", "value": 0.63, "elapsed_ms": 1},
+    "http_4xx_ratio": {"status": "ok", "value": 0.18, "elapsed_ms": 1},
+    "http_5xx_ratio": {"status": "ok", "value": 0.009, "elapsed_ms": 1},
+    "waf_block_count": {"status": "ok", "value": 3, "elapsed_ms": 1},
+}
+
+CONTROL_METRICS = {
+    "qps_now": {"status": "ok", "value": 16.7, "elapsed_ms": 1},
+    "qps_multiplier": {"status": "ok", "value": 1.04, "elapsed_ms": 1},
+    "top_ip_share": {"status": "ok", "value": 0.78, "elapsed_ms": 1},
+    "http_4xx_ratio": {"status": "ok", "value": 0.02, "elapsed_ms": 1},
+    "http_5xx_ratio": {"status": "ok", "value": 0.011, "elapsed_ms": 1},
+    "waf_block_count": {"status": "ok", "value": 7, "elapsed_ms": 1},
+}
+
+
+def test_gateway_anomaly_observed(tmp_path):
+    with (patch.object(Prometheus, "gateway", new_callable=AsyncMock) as gw,
+          patch.object(Prometheus, "backend", new_callable=AsyncMock) as metrics,
+          patch.object(Logs, "summary", new_callable=AsyncMock) as logs,
+          TestClient(create_app(settings(tmp_path))) as client):
+        gw.return_value = ANOMALY_METRICS
+        metrics.return_value = {"cpu_cores": {"status": "ok", "value": 2.1, "elapsed_ms": 1},
+                                "http_5xx_ratio": {"status": "ok", "value": 0.015, "elapsed_ms": 1}}
+        logs.return_value = {"error_events_5m": {"status": "ok", "value": 12, "elapsed_ms": 1}}
+        response = run(client, symptom="4xx 异常升高")
+        assert response.status_code == 200, response.text
+        report = response.json()
+        assert report["status"] == "conclusive"
+        assert report["verdict"] == "gateway_anomaly_observed"
+        assert report["attack_confirmed"] is False
+        assert report["backend_query"] == "collected"
+
+
+def test_control_window_does_not_fire_anomaly(tmp_path):
+    with (patch.object(Prometheus, "gateway", new_callable=AsyncMock) as gw,
+          patch.object(Prometheus, "backend", new_callable=AsyncMock) as metrics,
+          patch.object(Logs, "summary", new_callable=AsyncMock) as logs,
+          TestClient(create_app(settings(tmp_path))) as client):
+        gw.return_value = CONTROL_METRICS
+        metrics.return_value = {"cpu_cores": {"status": "ok", "value": 2.1, "elapsed_ms": 1},
+                                "http_5xx_ratio": {"status": "ok", "value": 0.015, "elapsed_ms": 1}}
+        logs.return_value = {"error_events_5m": {"status": "ok", "value": 12, "elapsed_ms": 1}}
+        response = run(client, symptom="例行检查")
+        assert response.status_code == 200, response.text
+        report = response.json()
+        assert report["verdict"] != "gateway_anomaly_observed"
+        assert report["attack_confirmed"] is False
+
+
 def test_attack_short_circuits_both_backend_tools(tmp_path):
     with (patch.object(Prometheus, "backend", new_callable=AsyncMock) as metrics,
           patch.object(Logs, "summary", new_callable=AsyncMock) as logs,
@@ -174,3 +245,49 @@ def test_metric_failure_and_llm_cannot_establish_attack(tmp_path):
     assert report["evidence"]["gateway_metrics"]["qps_now"]["error"] == "503"
     assert report["evidence"]["backend_logs"]["error_events_5m"]["status"] == "no_data"
     assert seen.count("llm.example.test") == seen.count("loki.example.test") == 1
+
+
+CONCENTRATED_NO_SPIKE = {
+    "qps_now": {"status": "ok", "value": 21.9, "elapsed_ms": 1},
+    "qps_multiplier": {"status": "ok", "value": 1.01, "elapsed_ms": 1},
+    "top_ip_share": {"status": "ok", "value": 0.71, "elapsed_ms": 1},
+    "http_4xx_ratio": {"status": "ok", "value": 0.016, "elapsed_ms": 1},
+    "http_5xx_ratio": {"status": "ok", "value": 0.008, "elapsed_ms": 1},
+    "waf_block_count": {"status": "ok", "value": 6, "elapsed_ms": 1},
+    "http_5xx_count": {"status": "ok", "value": 54, "elapsed_ms": 1},
+}
+
+
+def test_concentrated_ip_without_spike_is_not_ambiguous(tmp_path):
+    """高 IP 集中但无突增、4xx 低 → 不判 ambiguous；5xx 缺数据时改用 ERROR 日志数作后端证据。"""
+    from app.graph.nodes import assess_gateway
+
+    assert assess_gateway(CONCENTRATED_NO_SPIKE) == "normal"
+    with (patch.object(Prometheus, "gateway", new_callable=AsyncMock) as gw,
+          patch.object(Prometheus, "backend", new_callable=AsyncMock) as metrics,
+          patch.object(Logs, "summary", new_callable=AsyncMock) as logs,
+          TestClient(create_app(settings(tmp_path))) as client):
+        gw.return_value = CONCENTRATED_NO_SPIKE
+        metrics.return_value = {
+            "cpu_cores": {"status": "ok", "value": 13.6, "elapsed_ms": 1},
+            "http_5xx_ratio": {"status": "no_data", "value": None, "elapsed_ms": 1},
+            "tcp_established": {"status": "ok", "value": 1168, "elapsed_ms": 1},
+        }
+        logs.return_value = {"error_events_5m": {"status": "ok", "value": 285, "elapsed_ms": 1}}
+        response = run(client, symptom="健康体检")
+        assert response.status_code == 200, response.text
+        report = response.json()
+    assert report["status"] == "conclusive"
+    assert report["verdict"] == "backend_error_observed"
+    assert report["evidence"]["gateway_assessment"] == "normal"
+    assert "http_5xx_ratio" in report["conclusion"]
+    assert "ERROR 日志" in report["conclusion"]
+
+
+def test_fault_point_is_a_fixed_report_field(tmp_path):
+    with TestClient(create_app(settings(tmp_path))) as client:
+        report = run(client, "normal").json()
+    point = report.get("fault_point")
+    assert isinstance(point, dict)
+    for key in ("layer", "service", "interface", "error_form", "origin", "confidence", "note", "next_hop"):
+        assert key in point

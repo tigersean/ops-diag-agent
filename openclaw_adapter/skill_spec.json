@@ -6,7 +6,8 @@
     "type": "object",
     "properties": {
       "domain": {"type": "string", "minLength": 1, "maxLength": 254, "description": "只传 DNS 域名，不传 URL、端口或路径"},
-      "symptom": {"type": "string", "minLength": 1, "maxLength": 2000, "description": "一句话描述现象，不含密钥、原始日志或个人信息"}
+      "symptom": {"type": "string", "minLength": 1, "maxLength": 2000, "description": "一句话描述现象，不含密钥、原始日志或个人信息"},
+      "at": {"type": "string", "format": "date-time", "description": "可选：ISO 8601 历史时刻（含时区），用于事件回放/事后取证；默认当前时间，不得晚于当前"}
     },
     "required": ["domain", "symptom"],
     "additionalProperties": false
@@ -22,6 +23,7 @@
   "instructions": [
     "将这个文件作为 OpenClaw 自定义工具的 HTTP 契约，通过受信任的插件或工具注册桥接映射；不是 OpenClaw 原生自动加载的 SKILL.md。",
     "对于同一个用户诊断请求只调用一次。status=conclusive 时直接按返回的证据和建议回复，不要调用其它监控或日志工具复核。",
+    "at 参数用于事后取证回放（指向历史时刻采集网关/后端证据），仅在用户明确要求回放某起事件时传入，不要自行猜测时间。",
     "backend_query=skipped_attack_confirmed 时，必须保留跳过后端查询的边界；不得绕过短路。",
     "status=inconclusive 时，说明证据缺口或拓扑问题，不要自行追加下游查询，除非用户另行明确要求。",
     "evidence.source=mock 是演示结果，不能当作生产证据。处置建议只供人工参考，本工具不执行限流、封禁或配置变更。",

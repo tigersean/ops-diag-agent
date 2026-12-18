@@ -1,0 +1,626 @@
+# alerts_map.yaml — 告警模板 → 调用链节点映射（owner 2026-12-17 口径）
+#
+# 建模规则：
+#   1) nodes 是唯一的链拓扑（5 层：gateway → waf → nginx → web(app+端口) → app → external），
+#      只随「域名/服务」增长，**不随告警数量增长**。
+#   2) alert_templates 只是入口签名：匹配后**指向已有节点**，把 BIZ_CODE / URI 当节点属性。
+#   3) 解析不出节点时落 unknown，不新建节点。
+schema_version: 1
+updated: 2026-12-18
+
+# ───────────────────── 规则集盘点（2026-12-18，ruler H7dC3GU4k）─────────────────────
+rule_inventory:
+  source: "grafana ruler /api/ruler/H7dC3GU4k/api/v1/rules"
+  total: 847
+  namespaces: {pci: 790, pciet: 32, payment: 16, glas: 9}
+  by_app: {global-website-pci: 396, global-service-payment: 301, global-website-lounge: 112, global-website-pciet: 32, global-service-3rd: 6}
+  by_severity: {P0: 145, P1: 148, P2: 164, P3: 175, P4: 140, P5: 57, PRE-P5: 18}
+  families:
+    success_rate: 666      # SuccessRateLessThan<N>%For<M>m（含 ByChannel 变体）
+    response_time: 62      # ResponseTimeoutWarningExceed<N>s
+    no_http_traffic: 75    # NoHTTPTrafficFor<M>h
+    traffic_down: 34       # HTTPTrafficDowmFromLastWeek100%
+    exception: 10          # VCESAPISystem* / SystemTimeout / Ingenico*
+  note: >-
+    847 条全部能用 app= 直接命中节点（5 个 app）；解析模板按 family 而非按条数建模。
+
+# 其他 Loki 数据源的 ruler 端点返回 HTTP 500（expected YAML, got text/html）→ 未部署规则；
+# 其他环境/服务的规则只在 Grafana 统一告警里（28 条，见文末 grafana_managed）。
+
+
+# ───────────────────────── 链节点（固定）─────────────────────────
+nodes:
+  - id: hk-pci.agw
+    layer: gateway
+    service: EA-APPGW-PRD
+    hosts: [ea-appgw-prd]
+    evidence: "AGW access log / azure_app_gateway_*"
+  - id: hk-pci.fgt
+    layer: waf
+    service: FortiGate WAF LB
+    address: 10.100.32.10:80
+    note: "AGW properties.serverRouted=10.100.32.10:80；SNAT 到 Nginx remote_addr=10.100.4.6/4.7"
+  - id: hk-pci.nginx
+    layer: nginx
+    service: nginx-pci
+    hosts: [hk-pci-web-01-ubuntu, hk-pci-web-02-ubuntu, hk-pci-web-03-ubuntu, hk-pci-web-04-ubuntu]
+    datasource: {loki_uid: T1b9wew4k, job: ngx-access}
+    upstream_port_map: {35069: hk-pci.web.pci, 31060: hk-pci.web.lounge}
+  - id: hk-pci.web.pci
+    layer: web
+    service: global-website-pci
+    port: 35069
+    hosts: [hk-pci-web-01-ubuntu, hk-pci-web-02-ubuntu, hk-pci-web-03-ubuntu, hk-pci-web-04-ubuntu]
+    datasource: {loki_uid: H7dC3GU4k, app_label: global-website-pci}
+    upstream: [hk-pci.app.3rd, hk-pci.app.payment]
+    endpoints:
+      - uri: /pan/api/visa/vces/v2/alasId
+        method: POST
+        note: "Visa VCES eligibility；失败时抛 NullPointerException → 500（P-PCI-028-007）"
+  - id: hk-pci.web.lounge
+    layer: web
+    service: global-website-lounge
+    port: 31060
+    hosts: [hk-pci-web-01-ubuntu, hk-pci-web-02-ubuntu, hk-pci-web-03-ubuntu, hk-pci-web-04-ubuntu]
+    datasource: {loki_uid: H7dC3GU4k, app_label: global-website-lounge}
+    upstream: [external.glas-api-uk, hk-pci.app.payment, hk-pci.app.3rd]
+    endpoints:
+      - uri: /global-lounge/consume/pay
+        method: POST
+        note: "P-CONSUME-002-002 含支付核销下单（第二步）；下游 POS confirm → glas-api-uk"
+  - id: hk-pci.web.pciet
+    layer: web
+    type: static
+    service: global-website-pciet
+    hosts: [hk-pci-web-01-ubuntu, hk-pci-web-02-ubuntu]
+    note: >-
+      type=static：glasintl.dragonpass.com.cn 静态 HTML（nginx 直出，无 Java 进程/无端口/无 bizres 业务日志）；
+      2026-12-17 实测 200 / 3711B / text/html，Last-Modified 2026-12-15；
+      nginx access 15m 3158 条，仅 web-01/web-02 两台承接；定位只能到 nginx+主机
+    dashboard: CvHobBKNk  # Biz-Metrics-Website-PCIET-HK-VM-BETA
+    datasource: {loki_uid: H7dC3GU4k, app_label: global-website-pciet}
+    endpoints:
+      - uri: /
+        method: GET
+        note: "静态页；对应告警为 no-http-traffic 类（P-0054-002-00x）"
+  - id: hk-pci.app.payment
+    layer: app
+    service: global-service-payment
+    port: 10057
+    hosts: [hk-pci-app-02-ubuntu, hk-pci-app-03-ubuntu, hk-pci-app-04-ubuntu, hk-pci-app-05-ubuntu]
+    datasource: {loki_uid: H7dC3GU4k, app_label: global-service-payment}
+  - id: hk-pci.app.3rd
+    layer: app
+    service: global-service-3rd
+    port: 35062
+    hosts: [hk-pci-app-02-ubuntu, hk-pci-app-03-ubuntu, hk-pci-app-04-ubuntu, hk-pci-app-05-ubuntu]
+    datasource: {loki_uid: H7dC3GU4k, app_label: global-service-3rd}
+    upstream: [external.visa-api]
+  # ── 2026-12-18 新增：HK-Global VM 区（生产区 VM 才有前置 nginx；k8s 是 AGW→LB→k8s）──
+  - id: hk-global.agw
+    layer: gateway
+    service: EA-APPGW-PRD
+    cluster: hk-global
+    datasource: {loki_uid: pxAnGhKDk}
+  - id: hk-global.nginx
+    layer: nginx
+    service: nginx-global
+    cluster: hk-global
+    hosts: [hk-global-web03, hk-global-web04]
+    datasource: {loki_uid: uaDQY6wVz, job: ngx-access}
+    upstream_port_map: {10033: hk-global.web.visa-latam}
+  - id: hk-global.web.visa-latam
+    layer: web
+    service: visa-latam-website
+    cluster: hk-global
+    port: 10033
+    domains: [visalatamnew.dragonpass.com, visalatamnew.dragonpass.com.cn]
+    hosts: [hk-global-web03, hk-global-web04]
+    datasource: {loki_uid: hrC30i8Vk, app_label: visa-latam-website}
+    upstream: [hk-global.app.visa-latam]
+  - id: hk-global.app.visa-latam
+    layer: app
+    service: visa-latam-service
+    cluster: hk-global
+    hosts: [DPASSAPPubuntu15, dpassapp02, dpassapp04, dpassapp06, dpassapp07, dpassappubuntu16]
+    datasource: {loki_uid: hrC30i8Vk, app_label: visa-latam-service}
+
+  # ── 2026-12-18 新增：UKS k8s 区（AGW → LB → k8s，无 nginx）──
+  - id: uks-prd.agw
+    layer: gateway
+    service: GLOBAL-APP-UKS-PRD-AGW-001
+    cluster: uks-prd
+    datasource: {loki_uid: NgaGcBHDz}
+  - id: uks-prd.web.visa-pegasus
+    layer: web
+    service: global-website-visa-pegasus
+    cluster: uks-prd
+    domain: visa-pegasus.dragonpass.com
+    namespace: global-deliver
+    datasource: {loki_uid: 8wm7lLsVz, app_label: global-website-visa-pegasus}
+    upstream: [global-service-visa-pegasus-dc]
+  - id: uks-prd.web.globalapp
+    layer: web
+    service: global-website-globalapp
+    cluster: uks-prd
+    domain: globalapp.dragonpassgo.com
+    namespace: global-deliver
+    datasource: {loki_uid: 8wm7lLsVz, app_label: global-website-globalapp}
+    upstream: [global-service-global-app-dc, global-user-service-globalapp]
+  - id: uks-prd.web.mc
+    layer: web
+    service: global-website-mc
+    cluster: uks-prd
+    domain: mastercardtravelpass.dragonpass.com
+    namespace: global-deliver
+    datasource: {loki_uid: 8wm7lLsVz, app_label: global-website-mc}
+    upstream: [global-service-mc]
+
+  - id: uks-prd.web.investec
+    layer: web
+    service: global-website-investec
+    cluster: uks-prd
+    domain: investec（Owner 未给域名；面板 uKGpg1ZNz = Biz-Metrics-Website-Investec-UK-K8S）
+    namespace: global-deliver
+    container: global-website-investec
+    dashboard: uKGpg1ZNz
+    datasource: {loki_uid: 8wm7lLsVz, app_label: global-website-investec}
+    upstream: [global-service-investec-dc, global-service-investec-user]
+    endpoints:
+      - uri: CIP prepare-order
+        biz_code: B-0052-009-013
+        note: "告警 InvestecCipPrepareCreateFailuresOver20In24h：24h 内 BIZ_CODE_STATUS=B-0052-009-013-30025 > 20（排除重复单 30023）；日志 24h 42 条全落此 app"
+
+  - id: hk-global.web.supplier2
+    layer: web
+    service: global-supplier2-website
+    cluster: hk-global
+    domains: [global-supplier-v2.dragonpass.com]
+    hosts: [hk-global-web03|hk-global-web04]
+    datasource: {loki_uid: hrC30i8Vk, app_label: global-supplier2-website}
+    note: "1h: AGW 2240 / app 16625；app 标签只有小写形式（global-supplier2-Website 为规则侧笔误，1h 精确=0，(?i)=16625）"
+  - id: hk-global.web.cip-api
+    layer: web
+    service: global-cip-api-website
+    cluster: hk-global
+    domains: [global.dragonpass.com]
+    hosts: [hk-global-web03|hk-global-web04]
+    datasource: {loki_uid: hrC30i8Vk, app_label: global-cip-api-website}
+    note: "1h: AGW global.dragonpass.com 16632 / app 33745；路径 /cip/"
+  - id: hk-global.web.oversea-api
+    layer: web
+    service: oversea-api-integration
+    cluster: hk-global
+    domains: [api.dragonpass.com.cn]
+    hosts: [hk-global-web03|hk-global-web04]
+    datasource: {loki_uid: hrC30i8Vk, app_label: oversea-api-integration}
+    note: "1h: AGW 13146 / app 35118"
+  - id: hk-global.web.diners
+    layer: web
+    service: diners
+    cluster: hk-global
+    hosts: [hk-global-web03|hk-global-web04]
+    datasource: {loki_uid: hrC30i8Vk, app_label: diners}
+    note: "已下线（owner 2026-12-18 确认）；1h 仅 14 条残留日志，保留节点仅为解析历史告警"
+  - id: hk-global.web.supplier
+    layer: web
+    service: global-supplier-website
+    cluster: hk-global
+    domains: [global-supplier.dragonpass.com]
+    hosts: [hk-global-web03|hk-global-web04]
+    datasource: {loki_uid: hrC30i8Vk, app_label: global-supplier-website}
+    note: "1h: AGW 278 / app 12（流量很低）"
+  - id: hk-global.web.supplier-timezone
+    layer: web
+    service: global-supplier-timezone-api
+    cluster: hk-global
+    domains: [global-supplier.dragonpass.com]
+    hosts: [hk-global-web03|hk-global-web04]
+    datasource: {loki_uid: hrC30i8Vk, app_label: global-supplier-timezone-api}
+    note: "1h: app 569；路径 /timezone-api/"
+  - id: uks-prd.web.overseas-ecert
+    layer: web
+    service: global-website-overseas-ecert
+    cluster: uks-prd
+    domains: [overseas-api-uks.dragonpass.com]
+    datasource: {loki_uid: 8wm7lLsVz, app_label: global-website-overseas-ecert}
+    note: "1h: AGW UKS 63821 / app 852185；namespace global-deliver"
+  - id: sa-prd.web.overseas-ecert
+    layer: web
+    service: global-website-overseas-ecert
+    cluster: sa-prd
+    domains: [overseas-api.dragonpass.com]
+    datasource: {loki_uid: vnHkCyaVz, app_label: global-website-overseas-ecert}
+    note: "1h: AGW SA 195662 / app 392914；namespace global-deliver"
+  - id: uks-prd.web.b2c
+    layer: web
+    service: global-website-b2c
+    cluster: uks-prd
+    domains: [dragonpassgo.com]
+    datasource: {loki_uid: 8wm7lLsVz, app_label: global-website-b2c}
+    note: "1h: AGW UKS 4167 / app 6205；namespace global-deliver"
+  - id: uks-prd.web.revolut
+    layer: web
+    service: global-website-revolut
+    cluster: uks-prd
+    domains: [global-overseas.dragonpass.com]
+    datasource: {loki_uid: 8wm7lLsVz, app_label: global-website-revolut}
+    note: "1h: AGW UKS 1330 / app 19492"
+  - id: uks-prd.web.order-center
+    layer: web
+    service: global-service-order-center
+    cluster: uks-prd
+    domains: [global-order-center-uk.dragonpass.com]
+    datasource: {loki_uid: 8wm7lLsVz, app_label: global-service-order-center}
+    note: "1h: AGW UKS 2870 / app 152680"
+  - id: sa-prd.web.order-center
+    layer: web
+    service: global-service-order-center
+    cluster: sa-prd
+    domains: [global-order-center.dragonpass.com]
+    datasource: {loki_uid: vnHkCyaVz, app_label: global-service-order-center}
+    note: "1h: AGW SA 1366 / app 149986"
+  - id: sa-prd.web.agent-portal
+    layer: web
+    service: global-website-agent-portal
+    cluster: sa-prd
+    domains: [global-portal.dragonpass.com]
+    datasource: {loki_uid: vnHkCyaVz, app_label: global-website-agent-portal}
+    note: "owner 更新后核实：1h AGW SA 1810 / app 5051"
+  - id: uks-prd.web.common-agent-portal
+    layer: web
+    service: global-website-common-agent-portal
+    cluster: uks-prd
+    domains: [agent-portal.dragonpass.com]
+    datasource: {loki_uid: 8wm7lLsVz, app_label: global-website-common-agent-portal}
+    note: "1h: AGW UKS 1847 / app 11697"
+  - id: sa-prd.web.unionbank
+    layer: web
+    service: global-website-unionbank
+    cluster: sa-prd
+    domains: [global-unionbank.dragonpass.com]
+    datasource: {loki_uid: vnHkCyaVz, app_label: global-website-unionbank}
+    note: "1h: AGW SA 55 / app 45"
+  - id: sa-prd.web.visa-scb
+    layer: web
+    service: global-website-visa-scb
+    cluster: sa-prd
+    domains: [planetscb.dragonpass.com]
+    datasource: {loki_uid: vnHkCyaVz, app_label: global-website-visa-scb}
+    note: "1h: AGW SA 216 / app 3117"
+  - id: uks-prd.app.saas-mq-consumer
+    layer: app
+    service: global-service-saas-mq-consumer
+    cluster: uks-prd
+    datasource: {loki_uid: 8wm7lLsVz, app_label: global-service-saas-mq-consumer}
+    note: "后台服务无域名；1h app 1080589"
+
+  - id: external.visa-api
+    layer: external
+    service: api.visa.com
+    url: https://api.visa.com/visacardeligibilityservices/v1/cardeligibility/validate (also /v1/cardeligibility/services)
+  - id: external.glas-api-uk
+    layer: external
+    service: glas-api-uk.dragonpass.com
+    url: https://glas-api-uk.dragonpass.com
+
+# 告警解析时 app_label → node 的直查表（由 nodes 派生，勿手改）
+app_to_node:
+  global-website-pci: hk-pci.web.pci
+  global-website-lounge: hk-pci.web.lounge
+  global-website-pciet: hk-pci.web.pciet
+  global-service-payment: hk-pci.app.payment
+  global-service-3rd: hk-pci.app.3rd
+  # 2026-12-18 补（HK-Global VM 区 + UKS k8s 区）
+  visa-latam-website: hk-global.web.visa-latam
+  visa-latam-service: hk-global.app.visa-latam
+  global-website-visa-pegasus: uks-prd.web.visa-pegasus
+  global-service-visa-pegasus: uks-prd.web.visa-pegasus
+  global-website-globalapp: uks-prd.web.globalapp
+  global-service-global-app-dc: uks-prd.web.globalapp
+  global-website-mc: uks-prd.web.mc
+  global-service-mc: uks-prd.web.mc
+  global-website-investec: uks-prd.web.investec
+  global-supplier2-website: hk-global.web.supplier2
+  global-supplier2-Website: hk-global.web.supplier2
+  global-cip-api-website: hk-global.web.cip-api
+  oversea-api-integration: hk-global.web.oversea-api
+  diners: hk-global.web.diners
+  global-supplier-website: hk-global.web.supplier
+  global-supplier-timezone-api: hk-global.web.supplier-timezone
+  global-website-b2c: uks-prd.web.b2c
+  global-website-revolut: uks-prd.web.revolut
+  global-service-order-center: uks-prd.web.order-center
+  global-website-agent-portal: sa-prd.web.agent-portal
+  global-website-common-agent-portal: uks-prd.web.common-agent-portal
+  global-website-unionbank: sa-prd.web.unionbank
+  global-website-visa-scb: sa-prd.web.visa-scb
+  global-service-saas-mq-consumer: uks-prd.app.saas-mq-consumer
+  global-website-overseas-ecert: uks-prd.web.overseas-ecert
+
+# ───────────────────────── 告警模板（入口签名）─────────────────────────
+alert_templates:
+  - id: biz.scenario.response_time
+    desc: "业务场景响应时间（bizres BIZ_COST_TIME）"
+    match:
+      title_regex: '^The response time of (?P<scenario>.+?)\((?P<code>[A-Z][A-Z0-9-]+)\) is increasing'
+      detail_regex: 'exceed (?P<threshold>[0-9.]+)s.*currunt value (?P<value>[0-9.]+)ms.*Monitoring panel:\s*(?P<panel>https?://\S+)'
+    resolve:
+      - {extract: code, as: biz_code}
+      - {extract: panel, as: panel_url, transform: grafana_dashboard_uid}
+      - {lookup: loki_app_by_biz_code, args: {biz_code: '{biz_code}', loki_uid: H7dC3GU4k}, as: app_label}
+      - {lookup: app_to_node, args: {app_label: '{app_label}'}, as: node}
+    output: [node, service, host, port, scenario, biz_code, endpoint]
+  - id: biz.scenario.error_rate
+    desc: "业务场景成功率/错误码异常（bizres BIZ_STATUS=0 / BIZ_CODE_STATUS）"
+    match:
+      title_regex: 'The (success|error) rate of (?P<scenario>.+?)\((?P<code>[A-Z][A-Z0-9-]+)\)'
+    resolve:
+      - {extract: code, as: biz_code}
+      - {lookup: loki_app_by_biz_code, args: {biz_code: '{biz_code}', loki_uid: H7dC3GU4k}, as: app_label}
+      - {lookup: app_to_node, args: {app_label: '{app_label}'}, as: node}
+  - id: biz.scenario.no_http_traffic
+    desc: "业务场景无流量（P5，NoHTTPTrafficForXh；pci/pciet/glas 均有此类）"
+    match:
+      title_regex: 'The (?P<scenario>.+?) scenario no http traffic'
+      detail_regex: 'Monitoring panel:\s*(?P<panel>https?://\S+)'
+    resolve:
+      - {extract: panel, as: panel_url}
+      - {lookup: grafana_dashboard_app, args: {panel_url: '{panel_url}'}, as: app_label}
+      - {lookup: app_to_node, args: {app_label: '{app_label}'}, as: node}
+    output: [node, service, host, port, scenario]
+  - id: biz.scenario.success_rate
+    desc: "业务场景成功率（SuccessRateLessThan<N>%For<M>m，含 ByChannel 变体，共 666 条）"
+    match:
+      title_regex: 'The success rate of (?P<scenario>.+?)\((?P<code>[A-Z][A-Z0-9-]+)\) is decreasing'
+    resolve:
+      - {extract: code, as: biz_code}
+      - {lookup: loki_app_by_biz_code, args: {biz_code: '{biz_code}', loki_uid: H7dC3GU4k}, as: app_label}
+      - {lookup: app_to_node, args: {app_label: '{app_label}'}, as: node}
+    output: [node, service, host, port, scenario, biz_code]
+  - id: biz.scenario.traffic_down
+    desc: "HTTP 流量环比上周下降 100%（HTTPTrafficDowmFromLastWeek100%，34 条）"
+    match:
+      title_regex: 'The http traffic of (?P<scenario>.+?)\((?P<code>[A-Z][A-Z0-9-]+)\) is down'
+    resolve:
+      - {extract: code, as: biz_code}
+      - {lookup: loki_app_by_biz_code, args: {biz_code: '{biz_code}', loki_uid: H7dC3GU4k}, as: app_label}
+      - {lookup: app_to_node, args: {app_label: '{app_label}'}, as: node}
+    output: [node, service, host, port, scenario, biz_code]
+  - id: biz.scenario.exception
+    desc: "系统/下游异常类规则名（VCESAPISystem* / SystemTimeout* / Ingenico*，10 条）"
+    match:
+      title_regex: '(?P<kind>VCESAPISystem\w+|SystemTimeout\w*|Ingenico\w+)'
+    resolve:
+      - {extract: kind, as: error_kind}
+      - {lookup: app_by_rule_name, args: {rule_name: '{kind}'}, as: app_label}
+      - {lookup: app_to_node, args: {app_label: '{app_label}'}, as: node}
+    output: [node, service, port, error_kind]
+  - id: biz.scenario.error_code_count
+    desc: "错误码计数类（detail: '<场景>(<BIZ_CODE>) recorded N ... failures ... exceeding M'，例 InvestecCipPrepareCreateFailuresOver20In24h）"
+    match:
+      detail_regex: '\((?P<code>[A-Z][A-Z0-9-]+)\) recorded (?P<count>[0-9]+) .*?(?:failures|errors).*?exceeding (?P<threshold>[0-9]+)'
+    resolve:
+      - {extract: panel, as: panel_url}
+      - {lookup: grafana_dashboard_app, args: {panel_url: '{panel_url}'}, as: app_label}
+      - {lookup: app_to_node, args: {app_label: '{app_label}'}, as: node}
+    output: [node, service, host, namespace, biz_code, count, threshold]
+  - id: http.uri.5xx
+    desc: "接口 5xx / 4xx 告警（Nginx/AGW 形态，含域名或 URI）"
+    match:
+      detail_regex: '(?P<status>5[0-9][0-9]|4[0-9][0-9])[^\n]{0,120}?(?P<uri>/[A-Za-z0-9_\-./]+)'
+    resolve:
+      - {extract: uri, as: uri}
+      - {lookup: node_by_endpoint, args: {uri: '{uri}'}, as: node}
+    output: [node, service, host, port, uri, status]
+
+# ───────────────────────── 已核实的样例（2026-12-17）─────────────────────────
+samples:
+  - alert: "The response time of PCI pay order scenario(P-CONSUME-002-002) is increasing"
+    panel_uid: K5zkZOgNk
+    panel_app_var: global-website-lounge
+    biz_code: P-CONSUME-002-002
+    node: hk-pci.web.lounge
+    service: global-website-lounge
+    port: 31060
+    hosts: [hk-pci-web-01-ubuntu, hk-pci-web-02-ubuntu, hk-pci-web-03-ubuntu, hk-pci-web-04-ubuntu]
+    endpoint: "POST /global-lounge/consume/pay"
+    downstream: external.glas-api-uk
+    scenario_name: "含支付核销下单（第二步）pay verification, confirm order, setup 2"
+    verified: "logs: {app=~'.+'} |= 'P-CONSUME-002-002' → 188 条/15m 全部 app=global-website-lounge"
+  - alert: "POST /pan/api/visa/vces/v2/alasId 500"
+    biz_code: null
+    uri: /pan/api/visa/vces/v2/alasId
+    node: hk-pci.web.pci
+    service: global-website-pci
+    port: 35069
+    hosts: [hk-pci-web-01-ubuntu, hk-pci-web-02-ubuntu, hk-pci-web-03-ubuntu, hk-pci-web-04-ubuntu]
+    endpoint: "POST /pan/api/visa/vces/v2/alasId"
+    downstream: "hk-pci.app.3rd(35062) → external.visa-api"
+    verified: "AGW 500 + Nginx upstream 500 同 URI；bizres P-PCI-028-007 exceptionClassName=NullPointerException"
+  - alert: "The 龙腾卡系统-下载模板/DP Card System - Download template scenario no http traffic"
+    panel_uid: CvHobBKNk
+    panel_app_var: global-website-pciet
+    biz_code: P-0054-002-004
+    node: hk-pci.web.pciet
+    service: global-website-pciet
+    hosts: [hk-pci-web-01-ubuntu, hk-pci-web-02-ubuntu]
+    endpoint: "GET /（glasintl.dragonpass.com.cn 静态 HTML）"
+    verified: "nginx access 15m 3158 条，仅 web-01/web-02；无 bizres 应用日志（静态页）"
+  - alert: "InvestecCipPrepareCreateFailuresOver20In24h (P2, project=investec)"
+    panel_uid: uKGpg1ZNz
+    panel_app_var: global-website-investec
+    biz_code: B-0052-009-013
+    node: uks-prd.web.investec
+    service: global-website-investec
+    cluster: uks-prd
+    namespace: global-deliver
+    endpoint: "CIP prepare-order"
+    verified: "lokirules-prod/investec/202512011625/split_groups/InvestecFtPrepareOrderAlertRules.yaml；Loki 8wm7lLsVz 24h 内 B-0052-009-013 共 42 条，全部 app=global-website-investec"
+
+# ───────────────────── Grafana 统一告警（PCI 之外的环境/服务，2026-12-18）─────────────────────
+grafana_managed:
+  source: "/api/ruler/grafana/api/v1/rules"
+  total: 28
+  namespaces: {SLA: 27, other: 1}
+  datasources:
+    H7dC3GU4k: App-Hks-Prd-Global-Pci
+    hrC30i8Vk: App-Hks-Prd-Global-Business
+    8wm7lLsVz: App-Uks-Prd-Global-Deliver
+    AInmL8s4z: App-Uks-Prd-Global-Business
+    ykiPTc3Ik: App-Uzi-Prd-Global-Business
+    LmUMoASvk: loki-gcp-ksa-prd-gke-global-deliver
+    MAW159HVk: prometheus（专线 SLA）
+  groups:
+    devops: {rules: 4, kind: "专线超时 Telstra / YQT / WSSA / WSUKS"}
+    visa-latam: {rules: 4, kind: "注册链路成功率 + 错误码"}
+    visa-pegasus: {rules: 7, kind: "注册链路成功率(Pegasus/KSA) + 错误码"}
+    visa-pegasus-warroom: {rules: 3, kind: "成功率 warroom"}
+    visa-canada: {rules: 3, kind: "注册链路成功率"}
+    visa-pegasus-uz: {rules: 3, kind: "UZ 注册链路成功率"}
+    mte: {rules: 1, kind: "MTE 错误码"}
+    mc-mtp: {rules: 1, kind: "MTP 错误码"}
+    ase: {rules: 1, kind: "ASE 错误码"}
+    global-app: {rules: 1, kind: "GlobalApp 错误码"}
+  apps_unmodeled: [global-website-visa-pegasus, visa-latam-website, visa-website-pegasus, global-website-globalapp, global-website-mc, mastercard-europe, global-client-api-ase]
+  note: >-
+    这 7 个 app 缺主机/端口证据，未建节点 → 解析落 unknown 桶（不新建节点）。
+    待补齐主机端口后再进 nodes。
+
+# ───────────────────── 项目（lokirules-prod 一级目录）→ 节点（生成，勿手改）─────────────────────
+# 来源：/root/lokirules-prod（42 个项目 / 23786 条规则）；app 标签由各规则 expr 提取
+projects:
+  ap20:
+    rules: 5
+    apps: ["global-website-common-agent-portal"]
+    node: null
+  ase:
+    rules: 430
+    apps: ["global-client-api-ase"]
+    node: null
+  ase-sync:
+    rules: 140
+    apps: ["global-ase-sync"]
+    node: null
+  b2c:
+    rules: 483
+    apps: ["global-website-b2c"]
+    node: null
+  cip-api:
+    rules: 740
+    apps: ["global-cip-api-website"]
+    node: null
+  diners:
+    rules: 628
+    apps: ["diners"]
+    node: null
+  ebridge:
+    rules: 126
+    apps: ["ebridge-integration"]
+    node: null
+  global-app:
+    rules: 3087
+    apps: ["global-website-globalapp"]
+    node: ["uks-prd.web.globalapp"]
+  global-app-nedbank:
+    rules: 2625
+    apps: ["global-website-globalapp"]
+    node: ["uks-prd.web.globalapp"]
+  internal:
+    rules: 302
+    apps: ["global-website-agent-portal"]
+    node: null
+  investec:
+    rules: 1536
+    apps: ["global-website-investec"]
+    node: ["uks-prd.web.investec"]
+  ktc:
+    rules: 5
+    apps: ["global-website-ktc"]
+    node: null
+  mc:
+    rules: 909
+    apps: ["global-website-mc", "mastercard-europe", "(.*-mc)|(mc-.*)|(.*-mc-.*)"]
+    node: ["uks-prd.web.mc"]
+  mc-europe:
+    rules: 318
+    apps: ["mastercard-europe"]
+    node: null
+  mc-flight-delay:
+    rules: 223
+    apps: ["global-website-b2c"]
+    node: null
+  order-center-sa:
+    rules: 246
+    apps: ["global-service-order-center"]
+    node: null
+  order-center-uk:
+    rules: 242
+    apps: ["global-service-order-center"]
+    node: null
+  oversea3-pegasus:
+    rules: 1440
+    apps: ["global-website-overseas-ecert"]
+    node: null
+  overseas:
+    rules: 1717
+    apps: ["global-website-overseas-ecert"]
+    node: null
+  overseas2:
+    rules: 724
+    apps: ["oversea-api-integration"]
+    node: null
+  pci:
+    rules: 770
+    apps: ["global-website-pci", "global-service-payment", "global-website-lounge", "global-service-3rd"]
+    node: ["hk-pci.app.3rd", "hk-pci.app.payment", "hk-pci.web.lounge", "hk-pci.web.pci"]
+  revolut:
+    rules: 551
+    apps: ["global-website-revolut"]
+    node: null
+  saas-mq-consumer:
+    rules: 20
+    apps: ["global-service-saas-mq-consumer"]
+    node: null
+  scb:
+    rules: 5
+    apps: ["global-website-visa-scb"]
+    node: null
+  supplier:
+    rules: 620
+    apps: ["global-supplier-website"]
+    node: null
+  supplier2:
+    rules: 2320
+    apps: ["global-supplier2-website", "global-supplier2-Website", "global-supplier-timezone-api"]
+    node: null
+  unionbank:
+    rules: 230
+    apps: ["global-website-unionbank"]
+    node: null
+  visa:
+    rules: 1054
+    apps: ["global-website-visa-pegasus"]
+    node: ["uks-prd.web.visa-pegasus"]
+  visa-canada:
+    rules: 321
+    apps: ["visa-latam-website"]
+    node: ["hk-global.web.visa-latam"]
+  visa-eu:
+    rules: 466
+    apps: ["visa-europe-website"]
+    node: null
+  visa-ksa:
+    rules: 1051
+    apps: ["global-website-visa-pegasus"]
+    node: ["uks-prd.web.visa-pegasus"]
+  visa-latam:
+    rules: 344
+    apps: ["visa-latam-website"]
+    node: ["hk-global.web.visa-latam"]
+  visa-uz:
+    rules: 63
+    apps: ["visa-website-pegasus"]
+    node: null
+
+# 覆盖统计：app 已能落到节点 11697 条；app 未建模 12044 条

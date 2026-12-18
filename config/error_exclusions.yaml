@@ -1,0 +1,9 @@
+# ERROR 日志排除名单（2026-12-18 owner 同意：加噪声过滤）
+# 命中任意子串（不区分大小写）的 ERROR 行：
+#   - 不计入 error_events_5m
+#   - 不进 error_samples，不送 LLM 分析
+# 用途：日志组件自身故障（plumelog 写日志失败）不等于业务错误。
+patterns:
+  - plumelog
+  - MessageAppenderFactory
+  - 日志写入失败

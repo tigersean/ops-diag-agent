@@ -4,5 +4,365 @@ domains:
     gateway:
       prom_selector: {cluster: aks-uat, ingress: public, host: shop.example.test}
     backend:
+      metrics_scope: vm
       prom_selector: {cluster: aks-uat, namespace: commerce, service: checkout}
       log_selector: {cluster: aks-uat, namespace: commerce, app: checkout}
+
+  # ===== DragonPass 真实域名（2026-12-17）=====
+  # DNS 已确认 .com 与 .cn 解析到同一入口 137.116.170.52（同一条 AGW 链路）
+  # 注：网关指标 azure_app_gateway_* 近期在 Thanos 无数据，real mode 需先解决网关指标源（问 owner）
+  # backend log_selector 不带 host，覆盖两台 PCI Nginx VM（T1b9wew4k 为 PCI 专用数据源）；
+  # 工作流会自动注入 level="error" 流标签，access log 无此标签 → 计数为 0，安全失败不误判
+  global-payment.dragonpass.com:
+    cluster: hk-pci
+    gateway:
+      prom_selector: {environment: hk-prd, gateway_name: EA-APPGW-PRD, category: ApplicationGatewayAccessLog, host: global-payment.dragonpass.com}
+    backend:
+      metrics_scope: vm
+      cpu_metric: percentage_cpu_percent_average
+      cpu_selector: {job: azure-metrics-exporter-rspci, resource_name: "VMWEBEVSHK.*|VMAPPEVSHK.*"}  # Azure CPU 百分比，生产9VM（排除 pre/Nacos/跳板）
+      tcp_selector: {instance: "10.100.0.14:9100|10.100.0.7:9100|10.100.0.9:9100|10.100.0.6:9100|10.100.0.4:9100|10.100.1.14:9100|10.100.1.7:9100|10.100.1.10:9100|10.100.1.4:9100|10.100.1.17:9100"}  # node_exporter 生产9VM（web03 两个历史身份）
+      prom_selector: {host: "hk-pci-web-01-ubuntu|hk-pci-web-02-ubuntu|hk-pci-web-03-ubuntu|hk-pci-web-04-ubuntu|hk-pci-app-02-ubuntu|hk-pci-app-03-ubuntu|hk-pci-app-04-ubuntu|hk-pci-app-05-ubuntu"}  # 默认请求指标源（暂无数据）；host 正则排除 pre
+      log_selector: {app: "global-website-lounge|global-website-pci|global-service-payment|global-service-3rd", host: "hk-pci-web-01-ubuntu|hk-pci-web-04-ubuntu|hk-pci-web-02-ubuntu|hk-pci-web-03-ubuntu|hk-pci-app-02-ubuntu|hk-pci-app-05-ubuntu|hk-pci-app-03-ubuntu|hk-pci-app-04-ubuntu", level: ERROR}
+
+  global-payment.dragonpass.com.cn:
+    cluster: hk-pci
+    gateway:
+      prom_selector: {environment: hk-prd, gateway_name: EA-APPGW-PRD, category: ApplicationGatewayAccessLog, host: global-payment.dragonpass.com.cn}
+    backend:
+      metrics_scope: vm
+      cpu_metric: percentage_cpu_percent_average
+      cpu_selector: {job: azure-metrics-exporter-rspci, resource_name: "VMWEBEVSHK.*|VMAPPEVSHK.*"}  # 同上
+      tcp_selector: {instance: "10.100.0.14:9100|10.100.0.7:9100|10.100.0.9:9100|10.100.0.6:9100|10.100.0.4:9100|10.100.1.14:9100|10.100.1.7:9100|10.100.1.10:9100|10.100.1.4:9100|10.100.1.17:9100"}  # 同上
+      prom_selector: {host: "hk-pci-web-01-ubuntu|hk-pci-web-02-ubuntu|hk-pci-web-03-ubuntu|hk-pci-web-04-ubuntu|hk-pci-app-02-ubuntu|hk-pci-app-03-ubuntu|hk-pci-app-04-ubuntu|hk-pci-app-05-ubuntu"}  # 默认请求指标源（暂无数据）
+      log_selector: {app: "global-website-lounge|global-website-pci|global-service-payment|global-service-3rd", host: "hk-pci-web-01-ubuntu|hk-pci-web-04-ubuntu|hk-pci-web-02-ubuntu|hk-pci-web-03-ubuntu|hk-pci-app-02-ubuntu|hk-pci-app-05-ubuntu|hk-pci-app-03-ubuntu|hk-pci-app-04-ubuntu", level: ERROR}
+
+  # ===== 2026-12-18 新增（从 Loki 规则集 847 条 + nginx access 反推）=====
+  # glasintl.dragonpass.com.cn：global-website-pciet —— nginx 直出静态 HTML，无应用日志（app 标签查不到，计数恒 0，安全失败）
+  # 面板 CvHobBKNk = Biz-Metrics-Website-PCIET-HK-VM-BETA；32 条规则全为 NoHTTPTrafficFor3h(P5, P-0054-002-00x)
+  glasintl.dragonpass.com.cn:
+    cluster: hk-pci
+    gateway:
+      prom_selector: {environment: hk-prd, gateway_name: EA-APPGW-PRD, category: ApplicationGatewayAccessLog, host: glasintl.dragonpass.com.cn}
+    backend:
+      metrics_scope: vm
+      cpu_metric: percentage_cpu_percent_average
+      cpu_selector: {job: azure-metrics-exporter-rspci, resource_name: "VMWEBEVSHK.*|VMAPPEVSHK.*"}
+      tcp_selector: {instance: "10.100.0.14:9100|10.100.0.7:9100|10.100.0.9:9100|10.100.0.6:9100|10.100.0.4:9100|10.100.1.14:9100|10.100.1.7:9100|10.100.1.10:9100|10.100.1.4:9100|10.100.1.17:9100"}
+      prom_selector: {host: "hk-pci-web-01-ubuntu|hk-pci-web-02-ubuntu|hk-pci-web-03-ubuntu|hk-pci-web-04-ubuntu|hk-pci-app-02-ubuntu|hk-pci-app-03-ubuntu|hk-pci-app-04-ubuntu|hk-pci-app-05-ubuntu"}
+      log_selector: {app: global-website-pciet, host: "hk-pci-web-01-ubuntu|hk-pci-web-02-ubuntu", level: ERROR}
+
+  # glasintl-api.dragonpass.com.cn：nginx upstream 31060 → global-website-lounge（6h 内 73/100 条命中 31060）
+  glasintl-api.dragonpass.com.cn:
+    cluster: hk-pci
+    gateway:
+      prom_selector: {environment: hk-prd, gateway_name: EA-APPGW-PRD, category: ApplicationGatewayAccessLog, host: glasintl-api.dragonpass.com.cn}
+    backend:
+      metrics_scope: vm
+      cpu_metric: percentage_cpu_percent_average
+      cpu_selector: {job: azure-metrics-exporter-rspci, resource_name: "VMWEBEVSHK.*|VMAPPEVSHK.*"}
+      tcp_selector: {instance: "10.100.0.14:9100|10.100.0.7:9100|10.100.0.9:9100|10.100.0.6:9100|10.100.0.4:9100|10.100.1.14:9100|10.100.1.7:9100|10.100.1.10:9100|10.100.1.4:9100|10.100.1.17:9100"}
+      prom_selector: {host: "hk-pci-web-01-ubuntu|hk-pci-web-02-ubuntu|hk-pci-web-03-ubuntu|hk-pci-web-04-ubuntu|hk-pci-app-02-ubuntu|hk-pci-app-03-ubuntu|hk-pci-app-04-ubuntu|hk-pci-app-05-ubuntu"}
+      log_selector: {app: global-website-lounge, host: "hk-pci-web-01-ubuntu|hk-pci-web-02-ubuntu|hk-pci-web-03-ubuntu|hk-pci-web-04-ubuntu|hk-pci-app-02-ubuntu|hk-pci-app-03-ubuntu|hk-pci-app-04-ubuntu|hk-pci-app-05-ubuntu", level: ERROR}
+
+  # ===== 2026-12-18 补：HK-Global VM 区（生产区只有 VM 才有前端 nginx；k8s 是 AGW→LB→k8s）=====
+  # nginx：uaDQY6wVz (App-Hk-Prd-Global-NgxAccess)，2 台 hk-global-web03|hk-global-web04
+  # 业务日志：hrC30i8Vk (App-Hks-Prd-Global-Business)；AGW：pxAnGhKDk (EA-APPGW-PRD)
+  visalatamnew.dragonpass.com:
+    cluster: hk-global
+    gateway:
+      prom_selector: {environment: hk-prd, gateway_name: DRAGONPASS-WAFV2, category: ApplicationGatewayAccessLog, host: visalatamnew.dragonpass.com}
+      loki_uid: pxAnGhKDk
+    backend:
+      metrics_scope: vm
+      prom_selector: {host: "hk-global-web03|hk-global-web04"}
+      log_selector: {app: "visa-latam-website|visa-latam-service", host: "DPASSAPPubuntu15|dpassapp02|dpassapp04|dpassapp06|dpassapp07|dpassappubuntu16", level: ERROR}
+      loki_uid: hrC30i8Vk
+      nginx_loki_uid: uaDQY6wVz
+
+  visalatamnew.dragonpass.com.cn:
+    cluster: hk-global
+    gateway:
+      prom_selector: {environment: hk-prd, gateway_name: DRAGONPASS-WAFV2, category: ApplicationGatewayAccessLog, host: visalatamnew.dragonpass.com.cn}
+      loki_uid: pxAnGhKDk
+    backend:
+      metrics_scope: vm
+      prom_selector: {host: "hk-global-web03|hk-global-web04"}
+      log_selector: {app: "visa-latam-website|visa-latam-service", host: "DPASSAPPubuntu15|dpassapp02|dpassapp04|dpassapp06|dpassapp07|dpassappubuntu16", level: ERROR}
+      loki_uid: hrC30i8Vk
+      nginx_loki_uid: uaDQY6wVz
+
+  # 其他 HK-Global nginx 域名（owner 口径：都在 hk-global-web03/04）——app 归属待补，先只钉到 nginx+host
+  # visalatam.dragonpass.com.cn: nginx 15m 563 条；visaksa.dragonpass.com.cn: 156 条
+  # global-business: upstream 8000 (9033 条/15m)；global-data: upstream 8000 (6 条)；global-front: 直出 (3853 条)
+  visalatam.dragonpass.com.cn:
+    cluster: hk-global
+    gateway:
+      prom_selector: {environment: hk-prd, gateway_name: DRAGONPASS-WAFV2, category: ApplicationGatewayAccessLog, host: visalatam.dragonpass.com.cn}
+      loki_uid: pxAnGhKDk
+    backend:
+      metrics_scope: vm
+      prom_selector: {host: "hk-global-web03|hk-global-web04"}
+      log_selector: {host: "hk-global-web03|hk-global-web04", level: ERROR}
+      loki_uid: hrC30i8Vk
+      nginx_loki_uid: uaDQY6wVz
+
+  visaksa.dragonpass.com.cn:
+    cluster: hk-global
+    gateway:
+      prom_selector: {environment: hk-prd, gateway_name: DRAGONPASS-WAFV2, category: ApplicationGatewayAccessLog, host: visaksa.dragonpass.com.cn}
+      loki_uid: pxAnGhKDk
+    backend:
+      metrics_scope: vm
+      prom_selector: {host: "hk-global-web03|hk-global-web04"}
+      log_selector: {host: "hk-global-web03|hk-global-web04", level: ERROR}
+      loki_uid: hrC30i8Vk
+      nginx_loki_uid: uaDQY6wVz
+
+  global-business.dragonpass.com:
+    cluster: hk-global
+    gateway:
+      prom_selector: {environment: hk-prd, gateway_name: DRAGONPASS-WAFV2, category: ApplicationGatewayAccessLog, host: global-business.dragonpass.com}
+      loki_uid: pxAnGhKDk
+    backend:
+      metrics_scope: vm
+      prom_selector: {host: "hk-global-web03|hk-global-web04"}
+      log_selector: {host: "hk-global-web03|hk-global-web04", level: ERROR}
+      loki_uid: hrC30i8Vk
+      nginx_loki_uid: uaDQY6wVz
+
+  global-front.dragonpass.com:
+    cluster: hk-global
+    gateway:
+      prom_selector: {environment: hk-prd, gateway_name: DRAGONPASS-WAFV2, category: ApplicationGatewayAccessLog, host: global-front.dragonpass.com}
+      loki_uid: pxAnGhKDk
+    backend:
+      metrics_scope: vm
+      prom_selector: {host: "hk-global-web03|hk-global-web04"}
+      log_selector: {host: "hk-global-web03|hk-global-web04", level: ERROR}
+      loki_uid: hrC30i8Vk
+      nginx_loki_uid: uaDQY6wVz
+
+  global-data.dragonpass.com:
+    cluster: hk-global
+    gateway:
+      prom_selector: {environment: hk-prd, gateway_name: DRAGONPASS-WAFV2, category: ApplicationGatewayAccessLog, host: global-data.dragonpass.com}
+      loki_uid: pxAnGhKDk
+    backend:
+      metrics_scope: vm
+      prom_selector: {host: "hk-global-web03|hk-global-web04"}
+      log_selector: {host: "hk-global-web03|hk-global-web04", level: ERROR}
+      loki_uid: hrC30i8Vk
+      nginx_loki_uid: uaDQY6wVz
+
+  # ===== 2026-12-18 补：UKS k8s 区（AGW → LB → k8s，无 nginx）=====
+  # AGW：NgaGcBHDz (AGW-UKS-PRD)，gateway_name=GLOBAL-APP-UKS-PRD-AGW-001，environment=uks-prd
+  # 业务日志：8wm7lLsVz (App-Uks-Prd-Global-Deliver)，labels: app / namespace=global-deliver
+  # Prometheus: cluster=app-uks-prd, namespace=global-deliver
+  visa-pegasus.dragonpass.com:
+    cluster: uks-prd
+    gateway:
+      prom_selector: {environment: uks-prd, gateway_name: GLOBAL-APP-UKS-PRD-AGW-001, category: ApplicationGatewayAccessLog, host: visa-pegasus.dragonpass.com}
+      loki_uid: NgaGcBHDz
+    backend:
+      metrics_scope: pod
+      cpu_expr: 'sum(rate(container_cpu_usage_seconds_total{cluster="app-uks-prd",namespace="global-deliver",container="global-website-visa-pegasus"}[5m])) * 100'
+      prom_selector: {cluster: app-uks-prd, namespace: global-deliver}
+      log_selector: {app: "global-website-visa-pegasus|global-service-visa-pegasus-dc", namespace: global-deliver, level: ERROR}
+      loki_uid: 8wm7lLsVz
+
+  globalapp.dragonpassgo.com:
+    cluster: uks-prd
+    gateway:
+      prom_selector: {environment: uks-prd, gateway_name: GLOBAL-APP-UKS-PRD-AGW-001, category: ApplicationGatewayAccessLog, host: globalapp.dragonpassgo.com}
+      loki_uid: NgaGcBHDz
+    backend:
+      metrics_scope: pod
+      cpu_expr: 'sum(rate(container_cpu_usage_seconds_total{cluster="app-uks-prd",namespace="global-deliver",container="global-website-globalapp"}[5m])) * 100'
+      prom_selector: {cluster: app-uks-prd, namespace: global-deliver}
+      log_selector: {app: "global-website-globalapp|global-service-global-app-dc|global-user-service-globalapp", namespace: global-deliver, level: ERROR}
+      loki_uid: 8wm7lLsVz
+
+  mastercardtravelpass.dragonpass.com:
+    cluster: uks-prd
+    gateway:
+      prom_selector: {environment: uks-prd, gateway_name: GLOBAL-APP-UKS-PRD-AGW-001, category: ApplicationGatewayAccessLog, host: mastercardtravelpass.dragonpass.com}
+      loki_uid: NgaGcBHDz
+    backend:
+      metrics_scope: pod
+      cpu_expr: 'sum(rate(container_cpu_usage_seconds_total{cluster="app-uks-prd",namespace="global-deliver",container="global-website-mc"}[5m])) * 100'
+      prom_selector: {cluster: app-uks-prd, namespace: global-deliver}
+      log_selector: {app: "global-website-mc|global-service-mc", namespace: global-deliver, level: ERROR}
+      loki_uid: 8wm7lLsVz
+
+  # ===== 2026-12-18 下午：未建模 app 归属核实后补充（24 app 表格逐项复核）=====
+  # HK-global VM 区（nginx uaDQY6wVz = hk-global-web03/04；AGW hk-prd 的 gateway_name=DRAGONPASS-WAFV2；业务 Loki hrC30i8Vk）
+  global-supplier-v2.dragonpass.com:
+    cluster: hk-global
+    gateway:
+      prom_selector: {environment: hk-prd, gateway_name: DRAGONPASS-WAFV2, category: ApplicationGatewayAccessLog, host: global-supplier-v2.dragonpass.com}
+      loki_uid: pxAnGhKDk
+    backend:
+      metrics_scope: vm
+      prom_selector: {host: "hk-global-web03|hk-global-web04"}
+      log_selector: {app: "global-supplier2-website", host: "dpassappubuntu18|dpassappubuntu22", level: ERROR}
+      loki_uid: hrC30i8Vk
+      nginx_loki_uid: uaDQY6wVz
+
+  global.dragonpass.com:
+    cluster: hk-global
+    gateway:
+      prom_selector: {environment: hk-prd, gateway_name: DRAGONPASS-WAFV2, category: ApplicationGatewayAccessLog, host: global.dragonpass.com}
+      loki_uid: pxAnGhKDk
+    backend:
+      metrics_scope: vm
+      prom_selector: {host: "hk-global-web03|hk-global-web04"}
+      log_selector: {app: "global-cip-api-website", host: "dpassapp03|dpassapp04|dpassappubuntu22", level: ERROR}
+      loki_uid: hrC30i8Vk
+      nginx_loki_uid: uaDQY6wVz
+
+  api.dragonpass.com.cn:
+    cluster: hk-global
+    gateway:
+      prom_selector: {environment: hk-prd, gateway_name: DRAGONPASS-WAFV2, category: ApplicationGatewayAccessLog, host: api.dragonpass.com.cn}
+      loki_uid: pxAnGhKDk
+    backend:
+      metrics_scope: vm
+      prom_selector: {host: "hk-global-web03|hk-global-web04"}
+      log_selector: {app: "oversea-api-integration", host: "DPASSAPPubuntu15|dpassapp02|dpassappubuntu13", level: ERROR}
+      loki_uid: hrC30i8Vk
+      nginx_loki_uid: uaDQY6wVz
+
+  global-supplier.dragonpass.com:
+    cluster: hk-global
+    gateway:
+      prom_selector: {environment: hk-prd, gateway_name: DRAGONPASS-WAFV2, category: ApplicationGatewayAccessLog, host: global-supplier.dragonpass.com}
+      loki_uid: pxAnGhKDk
+    backend:
+      metrics_scope: vm
+      prom_selector: {host: "hk-global-web03|hk-global-web04"}
+      log_selector: {app: "global-supplier-website|global-supplier-timezone-api", host: "dpassapp03|dpassapp06", level: ERROR}
+      loki_uid: hrC30i8Vk
+      nginx_loki_uid: uaDQY6wVz
+
+  # UKS k8s 区（AGW NgaGcBHDz / GLOBAL-APP-UKS-PRD-AGW-001；业务 8wm7lLsVz ns=global-deliver；Prometheus cluster=app-uks-prd）
+  dragonpassgo.com:
+    cluster: uks-prd
+    gateway:
+      prom_selector: {environment: uks-prd, gateway_name: GLOBAL-APP-UKS-PRD-AGW-001, category: ApplicationGatewayAccessLog, host: dragonpassgo.com}
+      loki_uid: NgaGcBHDz
+    backend:
+      metrics_scope: pod
+      cpu_expr: 'sum(rate(container_cpu_usage_seconds_total{cluster="app-uks-prd",namespace="global-deliver",container="global-website-b2c"}[5m])) * 100'
+      prom_selector: {cluster: app-uks-prd, namespace: global-deliver}
+      log_selector: {app: "global-website-b2c", namespace: global-deliver, level: ERROR}
+      loki_uid: 8wm7lLsVz
+
+  global-overseas.dragonpass.com:
+    cluster: uks-prd
+    gateway:
+      prom_selector: {environment: uks-prd, gateway_name: GLOBAL-APP-UKS-PRD-AGW-001, category: ApplicationGatewayAccessLog, host: global-overseas.dragonpass.com}
+      loki_uid: NgaGcBHDz
+    backend:
+      metrics_scope: pod
+      cpu_expr: 'sum(rate(container_cpu_usage_seconds_total{cluster="app-uks-prd",namespace="global-deliver",container="global-website-revolut"}[5m])) * 100'
+      prom_selector: {cluster: app-uks-prd, namespace: global-deliver}
+      log_selector: {app: "global-website-revolut", namespace: global-deliver, level: ERROR}
+      loki_uid: 8wm7lLsVz
+
+  global-order-center-uk.dragonpass.com:
+    cluster: uks-prd
+    gateway:
+      prom_selector: {environment: uks-prd, gateway_name: GLOBAL-APP-UKS-PRD-AGW-001, category: ApplicationGatewayAccessLog, host: global-order-center-uk.dragonpass.com}
+      loki_uid: NgaGcBHDz
+    backend:
+      metrics_scope: pod
+      cpu_expr: 'sum(rate(container_cpu_usage_seconds_total{cluster="app-uks-prd",namespace="global-deliver",container="global-service-order-center"}[5m])) * 100'
+      prom_selector: {cluster: app-uks-prd, namespace: global-deliver}
+      log_selector: {app: "global-service-order-center", namespace: global-deliver, level: ERROR}
+      loki_uid: 8wm7lLsVz
+
+  agent-portal.dragonpass.com:
+    cluster: uks-prd
+    gateway:
+      prom_selector: {environment: uks-prd, gateway_name: GLOBAL-APP-UKS-PRD-AGW-001, category: ApplicationGatewayAccessLog, host: agent-portal.dragonpass.com}
+      loki_uid: NgaGcBHDz
+    backend:
+      metrics_scope: pod
+      cpu_expr: 'sum(rate(container_cpu_usage_seconds_total{cluster="app-uks-prd",namespace="global-deliver",container="global-website-common-agent-portal"}[5m])) * 100'
+      prom_selector: {cluster: app-uks-prd, namespace: global-deliver}
+      log_selector: {app: "global-website-common-agent-portal", namespace: global-deliver, level: ERROR}
+      loki_uid: 8wm7lLsVz
+
+  overseas-api-uks.dragonpass.com:
+    cluster: uks-prd
+    gateway:
+      prom_selector: {environment: uks-prd, gateway_name: GLOBAL-APP-UKS-PRD-AGW-001, category: ApplicationGatewayAccessLog, host: overseas-api-uks.dragonpass.com}
+      loki_uid: NgaGcBHDz
+    backend:
+      metrics_scope: pod
+      cpu_expr: 'sum(rate(container_cpu_usage_seconds_total{cluster="app-uks-prd",namespace="global-deliver",container="global-website-overseas-ecert"}[5m])) * 100'
+      prom_selector: {cluster: app-uks-prd, namespace: global-deliver}
+      log_selector: {app: "global-website-overseas-ecert", namespace: global-deliver, level: ERROR}
+      loki_uid: 8wm7lLsVz
+
+  # SA k8s 区（AGW V6erKBNvk / GLOBAL-APP-SA-PRD-AGW-001；业务 vnHkCyaVz ns=global-deliver；Prometheus cluster=app-sa-prd）
+  global-order-center.dragonpass.com:
+    cluster: sa-prd
+    gateway:
+      prom_selector: {environment: sa-prd, gateway_name: GLOBAL-APP-SA-PRD-AGW-001, category: ApplicationGatewayAccessLog, host: global-order-center.dragonpass.com}
+      loki_uid: V6erKBNvk
+    backend:
+      metrics_scope: pod
+      cpu_expr: 'sum(rate(container_cpu_usage_seconds_total{cluster="app-sa-prd",namespace="global-deliver",container="global-service-order-center"}[5m])) * 100'
+      prom_selector: {cluster: app-sa-prd, namespace: global-deliver}
+      log_selector: {app: "global-service-order-center", namespace: global-deliver, level: ERROR}
+      loki_uid: vnHkCyaVz
+
+  global-portal.dragonpass.com:
+    cluster: sa-prd
+    gateway:
+      prom_selector: {environment: sa-prd, gateway_name: GLOBAL-APP-SA-PRD-AGW-001, category: ApplicationGatewayAccessLog, host: global-portal.dragonpass.com}
+      loki_uid: V6erKBNvk
+    backend:
+      metrics_scope: pod
+      cpu_expr: 'sum(rate(container_cpu_usage_seconds_total{cluster="app-sa-prd",namespace="global-deliver",container="global-website-agent-portal"}[5m])) * 100'
+      prom_selector: {cluster: app-sa-prd, namespace: global-deliver}
+      log_selector: {app: "global-website-agent-portal", namespace: global-deliver, level: ERROR}
+      loki_uid: vnHkCyaVz
+
+  global-unionbank.dragonpass.com:
+    cluster: sa-prd
+    gateway:
+      prom_selector: {environment: sa-prd, gateway_name: GLOBAL-APP-SA-PRD-AGW-001, category: ApplicationGatewayAccessLog, host: global-unionbank.dragonpass.com}
+      loki_uid: V6erKBNvk
+    backend:
+      metrics_scope: pod
+      cpu_expr: 'sum(rate(container_cpu_usage_seconds_total{cluster="app-sa-prd",namespace="global-deliver",container="global-website-unionbank"}[5m])) * 100'
+      prom_selector: {cluster: app-sa-prd, namespace: global-deliver}
+      log_selector: {app: "global-website-unionbank", namespace: global-deliver, level: ERROR}
+      loki_uid: vnHkCyaVz
+
+  planetscb.dragonpass.com:
+    cluster: sa-prd
+    gateway:
+      prom_selector: {environment: sa-prd, gateway_name: GLOBAL-APP-SA-PRD-AGW-001, category: ApplicationGatewayAccessLog, host: planetscb.dragonpass.com}
+      loki_uid: V6erKBNvk
+    backend:
+      metrics_scope: pod
+      cpu_expr: 'sum(rate(container_cpu_usage_seconds_total{cluster="app-sa-prd",namespace="global-deliver",container="global-website-visa-scb"}[5m])) * 100'
+      prom_selector: {cluster: app-sa-prd, namespace: global-deliver}
+      log_selector: {app: "global-website-visa-scb", namespace: global-deliver, level: ERROR}
+      loki_uid: vnHkCyaVz
+
+  overseas-api.dragonpass.com:
+    cluster: sa-prd
+    gateway:
+      prom_selector: {environment: sa-prd, gateway_name: GLOBAL-APP-SA-PRD-AGW-001, category: ApplicationGatewayAccessLog, host: overseas-api.dragonpass.com}
+      loki_uid: V6erKBNvk
+    backend:
+      metrics_scope: pod
+      cpu_expr: 'sum(rate(container_cpu_usage_seconds_total{cluster="app-sa-prd",namespace="global-deliver",container="global-website-overseas-ecert"}[5m])) * 100'
+      prom_selector: {cluster: app-sa-prd, namespace: global-deliver}
+      log_selector: {app: "global-website-overseas-ecert", namespace: global-deliver, level: ERROR}
+      loki_uid: vnHkCyaVz

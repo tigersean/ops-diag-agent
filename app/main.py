@@ -20,6 +20,7 @@ class DiagnoseInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     domain: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=254)]
     symptom: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)]
+    at: datetime | None = None  # optional historical instant (ISO 8601) for incident replay
     _normalize = field_validator("domain")(normalize_domain)
 
 
@@ -33,6 +34,7 @@ class DiagnoseReport(BaseModel):
     attack_confirmed: bool
     backend_query: Literal["collected", "skipped_attack_confirmed", "skipped_topology_not_found"]
     recommendations: list[str]
+    fault_point: dict[str, Any] | None = None
     evidence: dict[str, Any]
     trace_steps: list[TraceStep] = Field(default_factory=list)
 
@@ -66,10 +68,18 @@ def create_app(settings: Settings | None = None, transport: httpx.AsyncBaseTrans
             if not compare_digest((authorization or "").encode(), expected):
                 raise HTTPException(status_code=401, detail="Unauthorized", headers={"WWW-Authenticate": "Bearer"})
         request_id = str(uuid4())
+        now_dt = datetime.now(timezone.utc)
+        if body.at and body.at > now_dt:
+            raise HTTPException(status_code=422, detail="at cannot be in the future")
+        if body.at and body.at.tzinfo is None:
+            body.at = body.at.replace(tzinfo=timezone.utc)  # naive ISO treated as UTC
+        query_at = (body.at or now_dt).astimezone(timezone.utc)
         try:
             state = await request.app.state.workflow.ainvoke({
-                **body.model_dump(), "request_id": request_id,
-                "started_at": datetime.now(timezone.utc).isoformat(),
+                "domain": body.domain, "symptom": body.symptom,
+                "request_id": request_id,
+                "started_at": now_dt.isoformat(),
+                "query_at": query_at.isoformat(),
                 "started_monotonic": monotonic(), "trace_steps": [],
             })
         except OSError:

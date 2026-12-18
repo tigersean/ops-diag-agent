@@ -18,6 +18,7 @@ class TraceStep(TypedDict):
 class DiagnosisState(TypedDict, total=False):
     request_id: str
     started_at: str
+    query_at: str
     started_monotonic: float
     domain: str
     symptom: str
@@ -25,9 +26,12 @@ class DiagnosisState(TypedDict, total=False):
     gateway_metrics: dict[str, Probe]
     backend_metrics: dict[str, Probe]
     backend_logs: dict[str, Probe]
+    error_samples: dict[str, Any]
+    llm_error_analysis: dict[str, Any]
     attack_confirmed: bool
     gateway_assessment: str
     llm_assessment: dict[str, Any]
+    fault_point: dict[str, Any]
     verdict: str
     is_conclusive: bool
     trace_steps: list[TraceStep]

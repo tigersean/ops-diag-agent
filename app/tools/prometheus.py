@@ -11,17 +11,24 @@ from app.core.topology import checked_selector
 from app.graph.state import Probe
 
 ATTACK = dict(qps_now=360, qps_multiplier=12, top_ip_share=.83, http_4xx_ratio=.68,
-              http_5xx_ratio=.01, waf_block_count=1100)
+              http_5xx_ratio=.01, waf_block_count=1100, http_4xx_count=73440, http_5xx_count=1080)
 NORMAL = dict(qps_now=35, qps_multiplier=1.05, top_ip_share=.12, http_4xx_ratio=.03,
-              http_5xx_ratio=.006, waf_block_count=0)
+              http_5xx_ratio=.006, waf_block_count=0, http_4xx_count=315, http_5xx_count=63)
 AMBIGUOUS = dict(qps_now=100, qps_multiplier=4, top_ip_share=.15, http_4xx_ratio=.12,
-                 http_5xx_ratio=.07, waf_block_count=0)
+                 http_5xx_ratio=.07, waf_block_count=0, http_4xx_count=3600, http_5xx_count=2100)
+
+
+REGEX_CHARS = set("|*+?()[]{}^$\\")
 
 
 def selector(labels: dict[str, str], extra: str = "") -> str:
     # Values come from validated topology, not directly from a request.
+    # Values containing regex metachars (e.g. host alternation) use =~; plain values stay exact =.
     checked_selector(labels)
-    terms = [f"{name}={json.dumps(value, ensure_ascii=False)}" for name, value in sorted(labels.items())]
+    terms = []
+    for name, value in sorted(labels.items()):
+        op = "=~" if any(char in REGEX_CHARS for char in value) else "="
+        terms.append(f"{name}{op}{json.dumps(value, ensure_ascii=False)}")
     return "{" + ",".join(terms + ([extra] if extra else [])) + "}"
 
 
@@ -101,24 +108,50 @@ class Prometheus:
             "qps_now": now,
             "qps_multiplier": f"({now}) / ({base} > 0)",
             "top_ip_share": f"max(sum by (client_ip) (rate({req}{by_ip}[5m]))) / ({now} > 0)",
-            "http_4xx_ratio": f"(sum(rate({req}{four}[5m])) or (0 * ({status_total}))) / ({status_total} > 0)",
-            "http_5xx_ratio": f"(sum(rate({req}{five}[5m])) or (0 * ({status_total}))) / ({status_total} > 0)",
+            "http_4xx_ratio": f"sum(rate({req}{four}[5m])) / clamp_min({status_total}, 1e-6)",
+            "http_5xx_ratio": f"sum(rate({req}{five}[5m])) / clamp_min({status_total}, 1e-6)",
             "waf_block_count": f"sum(increase(gateway_waf_blocked_total{scope}[5m]))",
         }
         mock = {"attack": ATTACK, "normal": NORMAL, "ambiguous": AMBIGUOUS}[synthetic_case(symptom)]
         return await collect_probes({key: self._instant(query, timestamp, mock[key]) for key, query in expr.items()})
 
-    async def backend(self, labels: dict[str, str], timestamp: float, symptom: str) -> dict[str, Probe]:
+    async def backend(self, backend_cfg: dict, timestamp: float, symptom: str) -> dict[str, Probe]:
+        labels = backend_cfg.get("prom_selector") or {}
         scope = selector(labels)
         by_status = selector(labels, 'status=~"[1-5][0-9]{2}"')
         five = selector(labels, 'status=~"5.."')
         total = f"sum(rate(backend_http_requests_total{by_status}[5m]))"
-        cpu = 1.25 if synthetic_case(symptom) == "normal" else 2.1
-        error = .12 if synthetic_case(symptom) == "normal" else .015
-        return await collect_probes({
-            "cpu_cores": self._instant(f"sum(rate(process_cpu_seconds_total{scope}[5m]))", timestamp, cpu),
+        cpu_metric = backend_cfg.get("cpu_metric")
+        normal = synthetic_case(symptom) == "normal"
+        error = .12 if normal else .015
+        probes: dict[str, Awaitable[float | None]] = {
             "http_5xx_ratio": self._instant(
-                f"(sum(rate(backend_http_requests_total{five}[5m])) or (0 * ({total}))) / ({total} > 0)",
+                f"sum(rate(backend_http_requests_total{five}[5m])) / clamp_min({total}, 1e-6)",
                 timestamp, error,
             ),
-        })
+        }
+        if cpu_metric:
+            cpu_selector = backend_cfg.get("cpu_selector") or labels
+            # Azure Monitor gauge (percent 0-100); rate() is for counters, use the instant average.
+            probes["cpu_percent"] = self._instant(
+                f"avg({cpu_metric}{selector(cpu_selector)})", timestamp, 45.0
+            )
+        elif backend_cfg.get("cpu_expr"):
+            # k8s pods: no percent gauge; full PromQL supplied in topology (rate(container_cpu_usage_seconds_total)*100)
+            probes["cpu_percent"] = self._instant(str(backend_cfg["cpu_expr"]), timestamp, 45.0)
+        else:
+            cpu = 1.25 if normal else 2.1
+            probes["cpu_cores"] = self._instant(
+                f"sum(rate(process_cpu_seconds_total{scope}[5m]))", timestamp, cpu
+            )
+        tcp_selector = backend_cfg.get("tcp_selector")
+        if tcp_selector:
+            tcp_sel = selector(tcp_selector)
+            probes["tcp_established"] = self._instant(
+                f"sum(node_netstat_Tcp_CurrEstab{tcp_sel})", timestamp, 200.0 if normal else 900.0
+            )
+            probes["retrans_ratio"] = self._instant(
+                f'sum(rate(node_netstat_Tcp_RetransSegs{tcp_sel}[5m])) / clamp_min(sum(rate(node_netstat_Tcp_OutSegs{tcp_sel}[5m])), 1e-6)',
+                timestamp, 0.0004 if normal else 0.006,
+            )
+        return await collect_probes(probes)

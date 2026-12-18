@@ -34,6 +34,7 @@ def checked_selector(labels: dict[str, str]) -> dict[str, str]:
 class Gateway(BaseModel):
     model_config = ConfigDict(extra="forbid")
     prom_selector: dict[str, str]
+    loki_uid: str | None = None  # AGW access-log datasource override (defaults to GATEWAY_LOKI_UID)
     _validate = field_validator("prom_selector")(checked_selector)
 
 
@@ -41,7 +42,24 @@ class Backend(BaseModel):
     model_config = ConfigDict(extra="forbid")
     prom_selector: dict[str, str]
     log_selector: dict[str, str]
+    loki_uid: str | None = None  # business-log datasource override (defaults to BUSINESS_LOKI_UID)
+    nginx_loki_uid: str | None = None  # nginx access-log override (defaults to NGINX_LOKI_UID)
+    cpu_metric: str | None = None  # e.g. percentage_cpu_percent_average (Azure gauge) when VMs export via azure-metrics-exporter
+    cpu_expr: str | None = None  # full PromQL for pod CPU % (k8s: sum(rate(container_cpu_usage_seconds_total{...}[5m]))*100)
+    cpu_selector: dict[str, str] | None = None  # labels for cpu_metric; defaults to prom_selector
+    tcp_selector: dict[str, str] | None = None  # node_exporter labels for TCP probes
+    metrics_scope: str | None = None  # "vm" (host-level, shared by several services, no per-process) | "pod" (k8s pod/container)
     _validate = field_validator("prom_selector", "log_selector")(checked_selector)
+
+    @field_validator("cpu_selector")
+    @classmethod
+    def _validate_cpu_selector(cls, value):
+        return checked_selector(value) if value else value
+
+    @field_validator("tcp_selector")
+    @classmethod
+    def _validate_tcp_selector(cls, value):
+        return checked_selector(value) if value else value
 
 
 class Topology(BaseModel):
