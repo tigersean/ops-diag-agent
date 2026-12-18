@@ -122,7 +122,8 @@ class FaultPointLocator:
     async def locate(self, topology: dict, timestamp: float, domain: str, gateway_assessment: str,
                      gateway_5xx_count: float | None, attack_confirmed: bool) -> dict:
         base = {"layer": "unknown", "service": None, "interface": None, "error_form": "未知",
-                "origin": "unknown", "confidence": "low", "note": "", "next_hop": None}
+                "origin": "unknown", "confidence": "low", "note": "", "next_hop": None,
+                "observations": {}}
         if attack_confirmed:
             base.update({"layer": "gateway", "error_form": "WAF 拦截 / 攻击特征", "origin": "gateway",
                          "confidence": "high", "note": "网关判定为攻击，已短路后端查询",
@@ -156,28 +157,51 @@ class FaultPointLocator:
         agw, nginx, biz = self._parse_agw(rows[0]), self._parse_nginx(rows[1]), self._parse_biz(rows[2])
         uri = agw["uris"].most_common(1)[0][0] if agw["uris"] else None
         status = agw["statuses"].most_common(1)[0][0] if agw["statuses"] else None
-        up5 = [s for s in nginx["upstream_status"] if str(s).startswith("5")]
+        up5_counter = Counter({s: c for s, c in nginx["upstream_status"].items() if str(s).startswith("5")})
+        up5 = list(up5_counter)
         exception = biz["exceptions"].most_common(1)[0][0] if biz["exceptions"] else None
         app = biz["apps"].most_common(1)[0][0] if biz["apps"] else None
+        agw_uris = {u for u in agw["uris"] if u}
+        nginx_uris = {u for u in nginx["uris"] if u and u != "?"}
+        matched_uris = agw_uris & nginx_uris
+        base["observations"] = {
+            "gateway": {"5xx_samples": agw["samples"], "top_uri": uri, "status": status,
+                        "uris": dict(agw["uris"].most_common(5))},
+            "nginx": {"5xx_samples": nginx["samples"], "upstream_5xx": dict(up5_counter),
+                      "uris": dict(nginx["uris"].most_common(5))},
+            "app": {"exception_samples": biz["samples"], "top_exception": exception, "top_app": app},
+        }
 
         if uri:
             base["interface"] = uri
         if status:
             base["error_form"] = f"HTTP {status}"
-        if uri and up5:
+        if matched_uris and up5:
+            # Only attribute to the backend when AGW and Nginx saw 5xx on the same URI
+            # within the same window. App exceptions have no request-level join, so they
+            # are reported as an observation — never as proof of a self-fault.
+            base["interface"] = max(matched_uris, key=lambda u: agw["uris"][u])
             base["layer"] = "backend"
-            base["origin"] = "self" if exception else "unknown"
-            base["service"] = app
-            base["confidence"] = "high" if (exception and app) else "medium"
+            base["origin"] = "unknown"
+            base["service"] = app if exception else None
+            base["confidence"] = "medium" if exception else "low"
             addr = nginx["upstream_addr"].most_common(1)[0][0] if nginx["upstream_addr"] else None
-            base["note"] = f"AGW {status} 与 Nginx upstream {up5[0]} 同接口；upstream={addr}" + (
-                f"；应用异常 {exception}" if exception else "")
-            base["next_hop"] = "需应用 owner 跟进"
-        elif uri:
-            base["layer"] = "gateway"
-            base["origin"] = "gateway"
-            base["confidence"] = "medium"
-            base["note"] = f"AGW 返回 {status}，Nginx 侧未见对应 5xx（样本 {nginx['samples']}）"
+            base["note"] = (f"AGW {status} 与 Nginx upstream {up5[0]} 在接口 {base['interface']} 上同时出现 5xx；"
+                            f"upstream={addr}；"
+                            + (f"应用侧观察到异常 {exception}（未与同一请求关联，未归因）" if exception
+                               else "应用异常未观察到或未关联"))
+            base["next_hop"] = "结合请求级 trace/日志确认是否应用自身故障"
+        elif agw["samples"]:
+            base["layer"] = "unknown"
+            base["origin"] = "unknown"
+            base["confidence"] = "low"
+            if not nginx["samples"]:
+                base["note"] = (f"AGW 观察到 {status}（接口 {uri}）；Nginx 侧无 5xx 样本"
+                               "（样本 0，可能覆盖缺失），仅报告各层观察，未归因")
+            else:
+                nginx_top = nginx["uris"].most_common(1)[0][0] if nginx["uris"] else "?"
+                base["note"] = (f"AGW 5xx 集中于 {uri}，Nginx 5xx 集中于 {nginx_top}，"
+                               "接口无交集，仅报告各层观察，未归因")
         else:
             base["note"] = f"网关 5xx 计数 {gateway_5xx_count}，但 5 分钟窗口内未取到 5xx 样本"
         if partial:

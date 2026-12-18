@@ -33,6 +33,7 @@ class Settings(BaseSettings):
     llm_base_url: AnyHttpUrl | None = None
     llm_api_key: SecretStr | None = None
     llm_model: str | None = None
+    llm_error_analysis_enabled: bool = False  # error-log samples are masked, but keep LLM off by default
     llm_timeout_seconds: float = Field(default=6.0, gt=0, le=30)
     llm_request_extra: str | None = None  # JSON merged into the advisory payload, e.g. '{"thinking":{"type":"disabled"}}'
     model_config = SettingsConfigDict(env_file=".env", extra="ignore", env_ignore_empty=True)

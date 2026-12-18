@@ -69,11 +69,12 @@ def create_app(settings: Settings | None = None, transport: httpx.AsyncBaseTrans
                 raise HTTPException(status_code=401, detail="Unauthorized", headers={"WWW-Authenticate": "Bearer"})
         request_id = str(uuid4())
         now_dt = datetime.now(timezone.utc)
-        if body.at and body.at > now_dt:
+        at = body.at
+        if at is not None and at.tzinfo is None:
+            at = at.replace(tzinfo=timezone.utc)  # naive ISO treated as UTC
+        if at is not None and at > now_dt:
             raise HTTPException(status_code=422, detail="at cannot be in the future")
-        if body.at and body.at.tzinfo is None:
-            body.at = body.at.replace(tzinfo=timezone.utc)  # naive ISO treated as UTC
-        query_at = (body.at or now_dt).astimezone(timezone.utc)
+        query_at = (at or now_dt).astimezone(timezone.utc)
         try:
             state = await request.app.state.workflow.ainvoke({
                 "domain": body.domain, "symptom": body.symptom,

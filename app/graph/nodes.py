@@ -139,11 +139,11 @@ class Nodes:
             return {"status": "unavailable", "error": type(exc).__name__}
 
     def _with_ratios(self, metrics: dict[str, Probe]) -> dict[str, Probe]:
-        """Derive 4xx/5xx ratios from raw counts + qps_now. Needed because the WAF in
-        front of Grafana blocks the `or` keyword and this Loki lacks clamp_min, so the
-        empty->0 coercion cannot be expressed in LogQL. no_data counts (zero matching
-        events) become 0.0 when traffic exists; errored counts are left untouched.
-        Prometheus gateway mode emits ratios directly (no count probes) and is kept."""
+        """Derive 4xx/5xx ratios from raw counts + qps_now.
+
+        Missing counts (status=no_data/error) stay missing: a missing series is NOT zero.
+        Filling them with 0 would fabricate a healthy gateway assessment. Prometheus
+        gateway mode emits ratios directly (no count probes) and is kept as-is."""
         qps = value(metrics, "qps_now")
         total = qps * 300 if qps is not None else None
         out = dict(metrics)
@@ -151,19 +151,16 @@ class Nodes:
             if count_key not in metrics:
                 continue  # Prometheus gateway mode emits ratios directly; nothing to derive
             probe = metrics[count_key]
-            if probe.get("status") == "error":
-                continue  # query failed; don't fabricate a ratio
-            count = probe.get("value")
+            if probe.get("status") != "ok" or probe.get("value") is None:
+                out[ratio_key] = {"status": probe.get("status", "no_data"), "value": None,
+                                  "elapsed_ms": 0.0}
+                continue
             if total:
-                derived = (count / total) if count is not None else 0.0
-                out[ratio_key] = {"status": "ok", "value": derived, "elapsed_ms": 0.0}
+                out[ratio_key] = {"status": "ok", "value": probe["value"] / total, "elapsed_ms": 0.0}
             else:
                 out[ratio_key] = {"status": "no_data", "value": None, "elapsed_ms": 0.0}
-        # A no_data WAF probe means "no Blocked rows in the window" (e.g. UKS AGW only
-        # emits action=Matched) -> zero blocks when traffic exists; errored probes stay.
-        waf = metrics.get("waf_block_count")
-        if waf is not None and waf.get("status") == "no_data" and total:
-            out["waf_block_count"] = {"status": "ok", "value": 0.0, "elapsed_ms": 0.0}
+        # A no_data WAF probe may mean "no Blocked rows" or a missing log category; do
+        # not guess. Keep the probe as no_data so the assessment treats it as unknown.
         return out
 
     async def gateway_judge_node(self, state: DiagnosisState) -> dict:
@@ -210,7 +207,8 @@ class Nodes:
 
     async def _llm_error_analysis(self, domain: str, samples: dict, errors: float | None) -> dict:
         settings = self.settings
-        if settings.mock_mode or not settings.llm_model or samples.get("status") != "ok" or not samples.get("templates"):
+        if (settings.mock_mode or not settings.llm_error_analysis_enabled or not settings.llm_model
+                or samples.get("status") != "ok" or not samples.get("templates")):
             return {"status": "skipped"}
         prompt = (
             "你是运维故障定位助手，只做故障点定位（层/服务/接口/错误形态），不要做代码级根因或修复方案。"
@@ -266,22 +264,20 @@ class Nodes:
         else:
             five = value(state.get("backend_metrics", {}), "http_5xx_ratio")
             errors = value(state.get("backend_logs", {}), "error_events_5m")
-            # Owner 2026-12-18: backend http_5xx_ratio has no metric source yet -> use the
-            # ERROR log count as the backend evidence. When the ratio is available keep the
-            # stricter two-signal rule; when it is missing fall back to the log count alone.
-            if five is not None:
-                conclusive = five >= .05 and errors is not None and errors >= 10
-            else:
-                conclusive = errors is not None and errors >= 10
+            errors_observed = errors is not None and errors >= 10
+            # ERROR log volume is NOT a request error rate. Confirm a backend error only
+            # when the http_5xx_ratio signal exists AND the ERROR log stream corroborates;
+            # otherwise report the observations separately and stay inconclusive.
+            conclusive = five is not None and five >= .05 and errors_observed
             verdict = "backend_error_observed" if conclusive else "insufficient_evidence"
             gaps = []
             if five is None:
-                gaps.append("后端 http_5xx_ratio 缺数据（已改用 ERROR 日志数作为后端证据）")
+                gaps.append("后端 http_5xx_ratio 缺数据，请求错误率未知")
             gw_5xx = value(state.get("gateway_metrics", {}), "http_5xx_count")
             if gw_5xx:
                 gaps.append(f"网关仍有 5xx（{int(gw_5xx)} 条/5m）")
-            if errors is not None and not conclusive:
-                gaps.append(f"后端 ERROR 日志 {int(errors)} 条/5m 未归类")
+            if errors_observed and not conclusive:
+                gaps.append(f"观察到后端 ERROR 日志 {int(errors)} 条/5m（未经错误率确认）")
             samples = state.get("error_samples") or {}
             lfm = None
             if conclusive and samples.get("templates"):
@@ -296,9 +292,10 @@ class Nodes:
                 conclusion = (f"已发现后端高错误率与错误日志积聚，初步错误形态：{lfm.get('summary')}"
                               f"（尚未定位具体根因）。")
             elif conclusive:
-                conclusion = ("已发现后端高错误率与错误日志积聚"
-                              + ("（后端 http_5xx_ratio 缺数据，以 ERROR 日志数替代）" if five is None else "")
-                              + "；尚未定位具体根因。")
+                conclusion = "已发现后端高错误率与错误日志积聚；尚未定位具体根因。"
+            elif errors_observed and five is None:
+                conclusion = (f"观察到后端 ERROR 日志 {int(errors)} 条/5m；请求错误率未知，"
+                              "暂不能归因为后端异常。")
             else:
                 conclusion = "现有证据不足以确认攻击或后端异常" + (f"（{'；'.join(gaps)}）。" if gaps else "。")
             recommendations = (["核对相同时间窗的最近发布、依赖及容量。"] if conclusive

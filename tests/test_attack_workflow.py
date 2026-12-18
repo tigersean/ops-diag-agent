@@ -259,7 +259,7 @@ CONCENTRATED_NO_SPIKE = {
 
 
 def test_concentrated_ip_without_spike_is_not_ambiguous(tmp_path):
-    """高 IP 集中但无突增、4xx 低 → 不判 ambiguous；5xx 缺数据时改用 ERROR 日志数作后端证据。"""
+    """高 IP 集中但无突增、4xx 低 → 不判 ambiguous；5xx 缺数时不得用 ERROR 日志数替代错误率。"""
     from app.graph.nodes import assess_gateway
 
     assert assess_gateway(CONCENTRATED_NO_SPIKE) == "normal"
@@ -277,10 +277,10 @@ def test_concentrated_ip_without_spike_is_not_ambiguous(tmp_path):
         response = run(client, symptom="健康体检")
         assert response.status_code == 200, response.text
         report = response.json()
-    assert report["status"] == "conclusive"
-    assert report["verdict"] == "backend_error_observed"
+    assert report["status"] == "inconclusive"
+    assert report["verdict"] == "insufficient_evidence"
     assert report["evidence"]["gateway_assessment"] == "normal"
-    assert "http_5xx_ratio" in report["conclusion"]
+    assert "请求错误率未知" in report["conclusion"]
     assert "ERROR 日志" in report["conclusion"]
 
 
@@ -291,3 +291,111 @@ def test_fault_point_is_a_fixed_report_field(tmp_path):
     assert isinstance(point, dict)
     for key in ("layer", "service", "interface", "error_form", "origin", "confidence", "note", "next_hop"):
         assert key in point
+
+
+def test_naive_at_is_normalized_before_future_check(tmp_path):
+    with TestClient(create_app(settings(tmp_path))) as client:
+        ok = client.post("/api/v1/diagnose", json={
+            "domain": DOMAIN, "symptom": "normal", "at": "2026-01-05T10:00:00"})
+        assert ok.status_code == 200, ok.text
+        future = client.post("/api/v1/diagnose", json={
+            "domain": DOMAIN, "symptom": "normal", "at": "2999-01-01T00:00:00"})
+        assert future.status_code == 422
+
+
+def test_missing_gateway_counts_stay_unknown_not_zero(tmp_path):
+    from app.graph.nodes import assess_gateway
+
+    nodes = Nodes(settings(tmp_path), TopologyResolver(ROOT / "config"), httpx.AsyncClient())
+    metrics = {
+        "qps_now": {"status": "ok", "value": 10.0, "elapsed_ms": 1},
+        "http_4xx_count": {"status": "no_data", "value": None, "elapsed_ms": 1},
+        "http_5xx_count": {"status": "no_data", "value": None, "elapsed_ms": 1},
+        "waf_block_count": {"status": "no_data", "value": None, "elapsed_ms": 1},
+    }
+    out = nodes._with_ratios(metrics)
+    assert out["http_4xx_ratio"] == {"status": "no_data", "value": None, "elapsed_ms": 0.0}
+    assert out["http_5xx_ratio"] == {"status": "no_data", "value": None, "elapsed_ms": 0.0}
+    assert out["waf_block_count"]["status"] == "no_data"
+    assert assess_gateway(out) == "ambiguous"
+
+
+def test_error_sample_text_is_masked(tmp_path):
+    line = "2026-12-18 10:00:00.123 ERROR user alice@example.com token=abc123 ip 10.1.2.3"
+    template = Logs._template(line)
+    for secret in ("alice@example.com", "abc123", "10.1.2.3"):
+        assert secret not in template
+    scrubbed = Logs._scrub(line)
+    for secret in ("alice@example.com", "abc123", "10.1.2.3"):
+        assert secret not in scrubbed
+
+    async def handler(request):
+        return httpx.Response(200, json={"results": {"A": {"frames": [{
+            "schema": {"fields": [{"name": "Line"}]},
+            "data": {"values": [[line]]},
+        }]}}})
+
+    real = Settings(_env_file=None, mock_mode=False, topology_dir=ROOT / "config", trajectory_dir=tmp_path,
+                    prometheus_url="https://prom.example.test", loki_url="https://loki.example.test",
+                    grafana_url="https://grafana.example.test", grafana_bearer_token="g",
+                    error_exclusions_file=tmp_path / "none.yaml")
+
+    async def collect():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            return await Logs(real, client).samples({"app": "checkout"}, 1_700_000_000, "5xx", loki_uid="biz")
+
+    result = asyncio.run(collect())
+    assert result["status"] == "ok" and result["templates"]
+    sample = result["templates"][0]["sample"]
+    for secret in ("alice@example.com", "abc123", "10.1.2.3"):
+        assert secret not in sample
+
+
+def test_fault_point_does_not_join_unrelated_layers(tmp_path):
+    from app.tools.fault_point import FaultPointLocator
+
+    agw_line = json.dumps({"properties": {"requestUri": "/one"}, "serverStatus": 500,
+                           "backendPoolName": "pool"})
+    nginx_line = 'upstream_status="502" upstream_addr="10.0.0.1:8080" uri="/two" domain="shop.example.test"'
+    biz_line = '{"exceptionClassName":"java.lang.NullPointerException","message":"boom"}'
+    nginx_rows = [nginx_line]
+
+    async def handler(request):
+        expr = json.loads(request.content)["queries"][0]["expr"]
+        if "status_class" in expr:
+            rows, labels = [agw_line], [{}]
+        elif "ngx-access" in expr:
+            rows, labels = nginx_rows, [{}]
+        else:
+            rows, labels = [biz_line], [{"app": "other-app"}]
+        return httpx.Response(200, json={"results": {"A": {"frames": [{
+            "schema": {"fields": [{"name": "Line"}, {"name": "labels"}]},
+            "data": {"values": [rows, labels]},
+        }]}}})
+
+    real = Settings(_env_file=None, mock_mode=False, topology_dir=ROOT / "config", trajectory_dir=tmp_path,
+                    prometheus_url="https://prom.example.test", loki_url="https://loki.example.test",
+                    grafana_url="https://grafana.example.test", grafana_bearer_token="g",
+                    gateway_loki_uid="gw", nginx_loki_uid="ng", business_loki_uid="biz")
+    topology = {
+        "gateway": {"prom_selector": {"cluster": "uat"}, "loki_uid": "gw"},
+        "backend": {"log_selector": {"service_name": "checkout"}, "nginx_loki_uid": "ng", "loki_uid": "biz"},
+    }
+
+    async def locate():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            return await FaultPointLocator(real, client).locate(
+                topology, 1_700_000_000, DOMAIN, "normal", 10.0, False)
+
+    point = asyncio.run(locate())
+    assert point["layer"] == "unknown"
+    assert point["origin"] == "unknown"
+    assert point["confidence"] == "low"
+    assert "无交集" in point["note"]
+    assert point["observations"]["gateway"]["top_uri"] == "/one"
+    assert point["observations"]["nginx"]["uris"] == {"/two": 1}
+
+    nginx_rows = []
+    point = asyncio.run(locate())
+    assert point["layer"] == "unknown"
+    assert "Nginx 侧无 5xx 样本" in point["note"]

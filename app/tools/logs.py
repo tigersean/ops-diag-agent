@@ -93,12 +93,27 @@ class Logs:
         return await collect_probes({"error_events_5m": self._count(labels, timestamp, symptom, loki_uid)})
 
     @staticmethod
-    def _template(line: str) -> str:
+    def _scrub(line: str) -> str:
+        """Mask identifiers that can appear in free-text log lines. Never returns raw text."""
         head = line.split("\n", 1)[0][:400]
-        head = re.sub(r"traceId:\[[0-9a-fA-F]+\]", "traceId:[]", head)
+        head = re.sub(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", "<email>", head)
+        head = re.sub(r"\b\d{1,3}(?:\.\d{1,3}){3}\b", "<ip>", head)
+        head = re.sub(r"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]+", "Bearer <redacted>", head)
+        head = re.sub(
+            r"(?i)\b(password|passwd|secret|token|api[_-]?key|authorization)(\s*[:=]\s*)(\"[^\"]*\"|'[^']*'|[^\s,;}]+)",
+            r"\1\2<redacted>",
+            head,
+        )
+        head = re.sub(r"[0-9a-fA-F]{8,}", "<hex>", head)
+        head = re.sub(r"\b\d{7,}\b", "<num>", head)
+        return head.strip()
+
+    @staticmethod
+    def _template(line: str) -> str:
+        head = Logs._scrub(line)
+        head = re.sub(r"traceId:\[\s*\]", "traceId:[]", head)
         head = re.sub(r"\[http-nio-\d+-exec-\d+\]", "[thread]", head)
         head = re.sub(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d+", "<ts>", head)
-        head = re.sub(r"[0-9a-fA-F]{8,}", "<hex>", head)
         head = re.sub(r"\d+", "<n>", head)
         return head.strip()
 
@@ -157,7 +172,8 @@ class Logs:
         for line in lines:
             tpl = self._template(line)
             counts[tpl] = counts.get(tpl, 0) + 1
-            seen_text.setdefault(tpl, line.split("\n", 1)[0][:300])
+            # Only masked text leaves this method; raw log lines never do.
+            seen_text.setdefault(tpl, self._scrub(line)[:300])
         ranked = sorted(counts.items(), key=lambda kv: -kv[1])[:keep]
         return {
             "status": "ok", "window_seconds": window_seconds, "total_lines": len(lines),
