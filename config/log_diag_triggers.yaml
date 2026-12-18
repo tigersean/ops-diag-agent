@@ -1,0 +1,34 @@
+# ERROR 日志驱动诊断的触发规则（2026-12-18 owner 确认）
+#
+# owner 决定：
+#   - auto_scan（定期轮询）代码已实现，但**暂不启用 cron**，保持 enabled=false；
+#   - 接到告警时按本规则触发日志诊断（alert_mode.enabled=true）；
+#   - 噪声屏蔽 + 交叉证据（网关 5xx/4xx）必须同时满足。
+#
+# 所有计数均指按 error_exclusions.yaml 过滤后的 ERROR 日志数，5 分钟窗口。
+schema_version: 1
+updated: 2026-12-18
+
+alert_mode:
+  enabled: true
+  cooldown_minutes: 30
+
+auto_scan:
+  enabled: false          # 暂不注册 cron；仅代码路径可手动执行
+  interval_minutes: 5
+  cooldown_minutes: 30
+
+thresholds:
+  immediate:
+    error_events_5m: 100
+    gateway_5xx_ratio: 0.05
+  suspected:
+    error_events_5m: 30
+    baseline_multiplier: 3.0
+    consecutive_polls: 2
+    gateway_5xx_ratio: 0.02
+    gateway_4xx_ratio: 0.05
+    gateway_4xx_ratio_multiplier: 1.5
+  observe:
+    error_events_5m: 10
+  ignore_below: 10
