@@ -280,7 +280,7 @@ def test_concentrated_ip_without_spike_is_not_ambiguous(tmp_path):
     assert report["status"] == "inconclusive"
     assert report["verdict"] == "insufficient_evidence"
     assert report["evidence"]["gateway_assessment"] == "normal"
-    assert "请求错误率未知" in report["conclusion"]
+    assert "比例代理" in report["conclusion"]
     assert "ERROR 日志" in report["conclusion"]
 
 
@@ -399,3 +399,41 @@ def test_fault_point_does_not_join_unrelated_layers(tmp_path):
     point = asyncio.run(locate())
     assert point["layer"] == "unknown"
     assert "Nginx 侧无 5xx 样本" in point["note"]
+
+
+def test_empty_5xx_on_working_stream_is_zero_not_missing():
+    from app.tools.loki_gateway import LokiGateway
+
+    probes = {
+        "qps_now": {"status": "ok", "value": 86.0, "elapsed_ms": 1},
+        "http_4xx_count": {"status": "ok", "value": 640.0, "elapsed_ms": 1},
+        "http_5xx_count": {"status": "no_data", "value": None, "elapsed_ms": 1},
+        "waf_block_count": {"status": "no_data", "value": None, "elapsed_ms": 1},
+    }
+    out = LokiGateway._resolve_empty_status_counts(dict(probes))
+    assert out["http_5xx_count"]["status"] == "ok" and out["http_5xx_count"]["value"] == 0.0
+    assert out["waf_block_count"]["status"] == "no_data"
+
+    # Every status signal missing: never fabricate zero/healthy.
+    missing = {k: {"status": "no_data", "value": None, "elapsed_ms": 1} for k in probes}
+    missing["qps_now"] = {"status": "ok", "value": 86.0, "elapsed_ms": 1}
+    out = LokiGateway._resolve_empty_status_counts(dict(missing))
+    assert out["http_5xx_count"]["status"] == "no_data"
+
+
+def test_backend_ratio_falls_back_to_gateway_proxy(tmp_path):
+    gw = dict(CONCENTRATED_NO_SPIKE)
+    gw["http_5xx_ratio"] = {"status": "ok", "value": 0.02, "elapsed_ms": 1}
+    with (patch.object(Prometheus, "gateway", new_callable=AsyncMock) as gateway,
+          patch.object(Prometheus, "backend", new_callable=AsyncMock) as metrics,
+          patch.object(Logs, "summary", new_callable=AsyncMock) as logs,
+          TestClient(create_app(settings(tmp_path))) as client):
+        gateway.return_value = gw
+        metrics.return_value = {
+            "cpu_cores": {"status": "ok", "value": 13.6, "elapsed_ms": 1},
+            "http_5xx_ratio": {"status": "no_data", "value": None, "elapsed_ms": 1},
+        }
+        logs.return_value = {"error_events_5m": {"status": "ok", "value": 12, "elapsed_ms": 1}}
+        report = run(client, symptom="健康体检").json()
+    assert report["evidence"]["backend_http_5xx_ratio_source"] == "gateway_http_5xx_ratio_proxy"
+    assert "网关 5xx 比例代理" in report["conclusion"]

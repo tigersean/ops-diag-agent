@@ -133,8 +133,11 @@ class FaultPointLocator:
             base.update({"layer": "mock", "interface": "/mock", "error_form": "HTTP 500",
                          "origin": "self", "confidence": "low", "note": "mock 模式占位"})
             return base
-        if not gateway_5xx_count:
-            base.update({"error_form": "无 5xx", "note": "网关 5xx 计数为 0 或缺失，未做关联"})
+        if gateway_5xx_count is None:
+            base.update({"error_form": "无 5xx", "note": "网关 5xx 计数缺失，未做关联"})
+            return base
+        if gateway_5xx_count == 0:
+            base.update({"error_form": "无 5xx", "note": "网关 5xx 计数为 0（AGW，5 分钟窗口），未做关联"})
             return base
 
         gateway = topology.get("gateway", {})

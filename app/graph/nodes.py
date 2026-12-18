@@ -248,6 +248,7 @@ class Nodes:
         anomaly = state.get("gateway_assessment") == "gateway_anomaly"
         ran_backend = "backend_metrics" in state
         lfm = None
+        five_source = None
         if topology is None:
             verdict, conclusive = "topology_not_found", False
             conclusion = "拓扑未找到，未发起任何上游查询。"
@@ -263,6 +264,14 @@ class Nodes:
                                "核对 4xx 明细（status/URI/client）确认影响面与来源。"]
         else:
             five = value(state.get("backend_metrics", {}), "http_5xx_ratio")
+            five_source = "backend_http_5xx_ratio"
+            if five is None:
+                # Owner 2026-12-18: nginx is unchanged, so AGW 5xx tracks backend 5xx
+                # closely; use the gateway ratio as the backend 5xx proxy when the backend
+                # metric source is absent. Keep the source explicit in the report.
+                gw_five = value(state.get("gateway_metrics", {}), "http_5xx_ratio")
+                if gw_five is not None:
+                    five, five_source = gw_five, "gateway_http_5xx_ratio_proxy"
             errors = value(state.get("backend_logs", {}), "error_events_5m")
             errors_observed = errors is not None and errors >= 10
             # ERROR log volume is NOT a request error rate. Confirm a backend error only
@@ -272,7 +281,9 @@ class Nodes:
             verdict = "backend_error_observed" if conclusive else "insufficient_evidence"
             gaps = []
             if five is None:
-                gaps.append("后端 http_5xx_ratio 缺数据，请求错误率未知")
+                gaps.append("后端 http_5xx_ratio 缺数据且网关 5xx 不可用，请求错误率未知")
+            elif five_source != "backend_http_5xx_ratio":
+                gaps.append(f"后端 http_5xx_ratio 缺数据，使用网关 5xx 比例代理（{five:.2%}）")
             gw_5xx = value(state.get("gateway_metrics", {}), "http_5xx_count")
             if gw_5xx:
                 gaps.append(f"网关仍有 5xx（{int(gw_5xx)} 条/5m）")
@@ -319,6 +330,7 @@ class Nodes:
                          "anomaly_thresholds": ANOMALY_THRESHOLDS,
                          "llm_assessment": state.get("llm_assessment"),
                          "backend_metrics": state.get("backend_metrics", {}),
+                         "backend_http_5xx_ratio_source": five_source,
                          "backend_logs": state.get("backend_logs", {}),
                          "error_samples": state.get("error_samples", {}),
                          "llm_error_analysis": lfm,
