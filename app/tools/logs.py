@@ -31,8 +31,11 @@ class Logs:
         return [str(p) for p in patterns if str(p).strip()][:20] if isinstance(patterns, list) else []
 
     def _noise_filter(self) -> str:
-        """LogQL line filters: one != per pattern (no `or` — the WAF in front of Grafana blocks it)."""
-        return "".join(f" != {json.dumps(p, ensure_ascii=False)}" for p in self.exclusions)
+        """LogQL line filters (no `or` — the WAF in front of Grafana blocks it).
+        Patterns are matched case-insensitively: log text casing varies by service."""
+        return "".join(
+            f" !~ {json.dumps('(?i)' + re.escape(p), ensure_ascii=False)}" for p in self.exclusions
+        )
 
     async def _count_via_ds_query(self, uid: str, query: str, timestamp: float) -> float | None:
         """Instant query through Grafana's unified /api/ds/query.
@@ -73,7 +76,10 @@ class Logs:
                      loki_uid: str | None = None) -> float | None:
         if self.settings.mock_mode:
             return 35.0 if synthetic_case(symptom) == "normal" else 2.0
-        labels = {"level": "error", **labels}
+        labels = dict(labels)
+        # Loki label values are case-sensitive: ERROR vs error appears across services.
+        level = labels.get("level", "error")
+        labels["level"] = f"(?i){re.escape(str(level))}"
         query = f"sum(count_over_time({selector(labels)}{self._noise_filter()}[5m]))"
         if loki_uid and self.settings.grafana_url:
             async with asyncio.timeout(self.settings.upstream_timeout_seconds):

@@ -228,7 +228,7 @@ def test_metric_failure_and_llm_cannot_establish_attack(tmp_path):
             return httpx.Response(200, json={"choices": [{"message": {"content": content}}]})
         if request.url.host == "loki.example.test":
             assert request.url.path == "/loki/api/v1/query"
-            assert 'level="error"' in request.url.params["query"]
+            assert 'level=~"(?i)error"' in request.url.params["query"]
             return httpx.Response(200, json={"status": "success", "data": {"resultType": "vector", "result": []}})
         return httpx.Response(503)
 
